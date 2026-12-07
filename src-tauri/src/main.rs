@@ -22,6 +22,50 @@ use std::os::windows::fs::OpenOptionsExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+/// A bare file or folder name: no separators, no drive, not `.`/`..`.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', ':', '\0'])
+}
+
+/// `path` must lie strictly inside `base`: no `..`, no other root.
+fn ensure_within(base: &std::path::Path, path: &str) -> io::Result<()> {
+    use std::path::Component;
+    let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: {}", msg, path));
+
+    let base_is_folder = base.is_absolute()
+        && base.components().any(|c| matches!(c, Component::Normal(_)))
+        && !base.components().any(|c| matches!(c, Component::ParentDir));
+    if !base_is_folder {
+        return Err(invalid("Neplatná základní složka"));
+    }
+    let relative = std::path::Path::new(path)
+        .strip_prefix(base)
+        .map_err(|_| invalid("Cesta mimo povolenou složku"))?;
+    let mut has_name = false;
+    for component in relative.components() {
+        match component {
+            Component::Normal(_) => has_name = true,
+            Component::CurDir => {}
+            _ => return Err(invalid("Cesta mimo povolenou složku")),
+        }
+    }
+    if !has_name {
+        return Err(invalid("Cesta mimo povolenou složku"));
+    }
+    Ok(())
+}
+
+fn ensure_in_game(base: &str, path: &str) -> Result<(), String> {
+    ensure_within(std::path::Path::new(base), path).map_err(|e| e.to_string())
+}
+
+fn ensure_in_temp(path: &str) -> Result<(), String> {
+    ensure_within(&std::env::temp_dir(), path).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn steam_is_installed() -> Result<String, String> {
     #[cfg(not(windows))]
@@ -125,6 +169,9 @@ async fn file_exists(path: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn download(url: String, filename: String, window: tauri::Window) -> Result<String, String> {
+    if !is_plain_name(&filename) {
+        return Err(format!("Neplatný název souboru: {}", filename));
+    }
     // get temp path
     let path = std::env::temp_dir().join(filename.clone());
     println!("Saving downloaded file to: {:?}", path);
@@ -301,6 +348,9 @@ async fn download(url: String, filename: String, window: tauri::Window) -> Resul
 
 #[tauri::command]
 async fn unzip_file(path: String) -> Result<Vec<String>, String> {
+    if !is_plain_name(&path) {
+        return Err(format!("Neplatný název souboru: {}", path));
+    }
     //make the path %temp% + path
     let path = std::env::temp_dir().join(path);
     let fname = std::path::Path::new(&path);
@@ -325,6 +375,9 @@ async fn unzip_file(path: String) -> Result<Vec<String>, String> {
         .file_stem()
         .and_then(std::ffi::OsStr::to_str)
         .unwrap_or("");
+    if !is_plain_name(zip_name) {
+        return Err(format!("Neplatný název zipu: {:?}", fname));
+    }
     // temp + hash
     let output_dir = std::env::temp_dir().join(zip_name);
 
@@ -395,7 +448,9 @@ async fn unzip_file(path: String) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-async fn patch_file(mut path: String, patch: String) -> Result<String, String> {
+async fn patch_file(mut path: String, patch: String, base: String) -> Result<String, String> {
+    ensure_in_game(&base, &path)?;
+    ensure_in_temp(&patch)?;
     const NO_WINDOW_FLAG: u32 = 0x08000000;
     let temp_path = {
         #[cfg(windows)]
@@ -554,7 +609,7 @@ fn md5_of_file(path: &str) -> io::Result<String> {
         }
         context.consume(&buffer[..read]);
     }
-    Ok(format!("{:x}", context.compute()))
+    Ok(format!("{:x}", context.finalize()))
 }
 
 #[tauri::command]
@@ -583,7 +638,8 @@ async fn get_last_modified(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn backup_renew(path: String) -> Result<String, String> {
+async fn backup_renew(path: String, base: String) -> Result<String, String> {
+    ensure_in_game(&base, &path)?;
     //if the path ends with .backup, rename it to be without the .backup
     if path.ends_with(".backup") {
         let old_path = std::path::Path::new(&path);
@@ -603,11 +659,15 @@ async fn create_sha256_hash_from_timestamp_with_salt(timestamp: &str) -> Result<
     let salt = env!("SALT");
     hasher.update(salt);
     let result = hasher.finalize();
-    Ok(format!("{:x}", result))
+    Ok(result.iter().map(|b| format!("{:02x}", b)).collect())
 }
 
 #[tauri::command]
 async fn delete_temps(folder: String) -> Result<String, String> {
+    // an empty or relative name would point at the whole temp dir or outside it
+    if !is_plain_name(&folder) {
+        return Err(format!("Neplatný název složky: {}", folder));
+    }
     // also del the xdelta3.exe
     let mut temp_path = std::env::temp_dir();
     temp_path.push("xdelta3.exe");
@@ -673,6 +733,19 @@ fn retry_if_locked<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Resul
             result => return result,
         }
     }
+}
+
+fn validate_items(
+    items: &[InstallItem],
+    base: &std::path::Path,
+    temp: &std::path::Path,
+) -> Result<(), InstallError> {
+    for item in items {
+        ensure_within(base, &item.to)
+            .and_then(|_| ensure_within(temp, &item.from))
+            .map_err(|e| InstallError::new(item, e, vec![]))?;
+    }
+    Ok(())
 }
 
 fn previous_path(item: &InstallItem) -> std::path::PathBuf {
@@ -757,7 +830,11 @@ fn commit_files(items: &[InstallItem]) -> Result<Vec<String>, InstallError> {
 }
 
 #[tauri::command]
-async fn install_files(items: Vec<InstallItem>) -> Result<Vec<String>, InstallError> {
+async fn install_files(
+    items: Vec<InstallItem>,
+    base: String,
+) -> Result<Vec<String>, InstallError> {
+    validate_items(&items, std::path::Path::new(&base), &std::env::temp_dir())?;
     stage_files(&items)?;
     commit_files(&items)
 }
@@ -767,7 +844,8 @@ async fn get_temp_dir() -> Result<String, String> {
     Ok(std::env::temp_dir().to_str().unwrap().to_string())
 }
 #[tauri::command]
-async fn delete_file(path: String) -> Result<String, String> {
+async fn delete_file(path: String, base: String) -> Result<String, String> {
+    ensure_in_game(&base, &path)?;
     let path = std::path::Path::new(&path);
     if !path.exists() {
         return Err("soubor neexistuje".into());

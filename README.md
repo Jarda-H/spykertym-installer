@@ -9,7 +9,7 @@ Instalátor češtin do her.
 
 ## Prerekvizity
 
-- [Node.js](https://nodejs.org/en/download)
+- [Bun](https://bun.sh)
 - [Rust](https://rust-lang.org/tools/install/)
 - [Xdelta3](https://github.com/jmacd/xdelta) (pouze pro Linux, Windows má exe přibalené do instalačky)
 
@@ -17,7 +17,7 @@ Instalátor češtin do her.
 ```bash
 git clone https://github.com/Jarda-H/spykertym-installer.git
 cd spykertym-installer
-npm i
+bun install
 ```
 nebo [Releases](https://github.com/Jarda-H/spykertym-installer/releases) (Windows i Linux)
 
@@ -26,13 +26,13 @@ nebo [Releases](https://github.com/Jarda-H/spykertym-installer/releases) (Window
 ### Dev verze
 
 ```bash
-npm run d
+bun run d
 ```
 
 ### Build
 
 ```bash
-npm run b
+bun run b
 ```
 
 ## Problémy

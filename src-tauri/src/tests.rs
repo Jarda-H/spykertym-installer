@@ -180,3 +180,39 @@ fn leftover_of_a_killed_install_is_not_lost() {
     assert_eq!(read(&dir, "a.pak.backup"), "ORIGINAL");
     assert_eq!(game_files(&dir), ["a.pak", "a.pak.backup"]);
 }
+
+#[test]
+fn plain_names_reject_paths() {
+    assert!(is_plain_name("cestina.zip"));
+    for bad in ["", ".", "..", "a/b", "a\\b", "C:x", "../x"] {
+        assert!(!is_plain_name(bad), "{:?}", bad);
+    }
+}
+
+#[test]
+fn paths_must_stay_in_base() {
+    let base = std::env::temp_dir().join("spyker-base");
+    let inside = base.join("data").join("file.pak");
+    assert!(ensure_within(&base, inside.to_str().unwrap()).is_ok());
+
+    let escapes = [
+        base.join("..").join("evil.dll"),
+        base.join("data").join("..").join("..").join("evil.dll"),
+        base.clone(),
+        std::env::temp_dir().join("spyker-base-other").join("x"),
+        PathBuf::from("relative/file"),
+    ];
+    for path in escapes {
+        assert!(ensure_within(&base, path.to_str().unwrap()).is_err(), "{:?}", path);
+    }
+}
+
+#[test]
+fn install_outside_game_touches_nothing() {
+    let dir = temp_dir("escape");
+    let mut bad = item(&dir, "a.txt", "new");
+    bad.to = dir.join("game").join("..").join("evil.txt").to_str().unwrap().into();
+    let items = vec![bad];
+    assert!(validate_items(&items, &dir.join("game"), &dir).is_err());
+    assert!(!dir.join("evil.txt").exists());
+}

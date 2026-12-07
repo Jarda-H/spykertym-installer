@@ -1,0 +1,23 @@
+export const IS_PROD = process.env.NODE_ENV === 'production';
+
+const PROD_ENDPOINT = 'https://spykertym.cz/app/';
+const LOCAL_ENDPOINT = 'http://localhost:8000/app/';
+
+export const API_MODE_KEY = 'api_mode';
+
+export const API_ENDPOINT =
+    IS_PROD || localStorage.getItem(API_MODE_KEY) === 'prod'
+        ? PROD_ENDPOINT
+        : LOCAL_ENDPOINT;
+
+export const STRINGS = {
+    server_error: 'Chyba na straně serveru, zkuste to prosím později.',
+    steam_open_error: 'Nepodařilo se otevřít Steam.',
+    no_internet: 'Pro fungování se musíte připojit k internetu.',
+};
+
+export function debugPrint(...args: unknown[]) {
+    if (!IS_PROD) {
+        console.log(...args);
+    }
+}

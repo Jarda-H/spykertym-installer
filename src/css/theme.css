@@ -1,0 +1,222 @@
+@custom-variant dark (&:is(.dark *));
+
+@font-face {
+    font-family: 'Poppins';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url('../fonts/poppins/poppins-400.woff2') format('woff2');
+}
+@font-face {
+    font-family: 'Poppins';
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url('../fonts/poppins/poppins-500.woff2') format('woff2');
+}
+@font-face {
+    font-family: 'Poppins';
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+    src: url('../fonts/poppins/poppins-600.woff2') format('woff2');
+}
+@font-face {
+    font-family: 'Poppins';
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url('../fonts/poppins/poppins-700.woff2') format('woff2');
+}
+
+@theme {
+    --font-sans:
+        'Poppins', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji',
+        'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+
+    --color-brand-blue: #5db6cd;
+    --color-brand-red: #f04e3e;
+    --color-brand-green: #20a566;
+}
+
+:root {
+    --field-border-width: 1px;
+
+    --background: #FFFFFF;
+    --foreground: #14161D;
+    --surface: #FDFDFF;
+    --surface-hover: #E1E4ED;
+    --surface-secondary: #F0F3FC;
+    --surface-tertiary: #E1E4ED;
+    --overlay: #FDFDFF;
+    --muted: #585B63;
+    --border: #CDD1DB;
+    --separator: #CDD1DB;
+    --focus: #1859CE;
+    --link: #1556CB;
+
+    --default: #DEE1EB;
+    --default-foreground: #14161D;
+    --default-hover: #E1E4ED;
+    --segment: #FDFDFF;
+    --segment-foreground: #14161D;
+
+    --field-background: #FDFDFF;
+    --field-foreground: #14161D;
+    --field-placeholder: #5B5E67;
+    --field-border: #747780;
+
+    --accent: #2C6DE4;
+    --accent-foreground: #FFFFFF;
+    --accent-hover: #1C5DD3;
+    --accent-soft: #D1E2FF;
+    --accent-soft-foreground: #02276B;
+    --success: #0C6634;
+    --success-foreground: #FFFFFF;
+    --success-soft: #D9F3DF;
+    --success-soft-foreground: #0C6634;
+    --warning: #6F5306;
+    --warning-foreground: #FFFFFF;
+    --warning-soft: #F7EEDA;
+    --warning-soft-foreground: #6F5306;
+    --danger: #B00F11;
+    --danger-foreground: #FFFFFF;
+    --danger-soft: #FFE9E5;
+    --danger-soft-foreground: #B00F11;
+}
+
+.dark {
+    --background: #000000;
+    --foreground: #F2F5FE;
+    --surface: #13151B;
+    --surface-hover: #21232A;
+    --surface-secondary: #0D0F14;
+    --surface-tertiary: #21232A;
+    --overlay: #1A1C22;
+    --muted: #AAAEB7;
+    --border: #353840;
+    --separator: #353840;
+    --focus: #92B8F9;
+    --link: #9CBFFA;
+
+    --default: #3F424A;
+    --default-foreground: #F6F8FF;
+    --default-hover: #21232A;
+    --segment: #1A1C22;
+    --segment-foreground: #F2F5FE;
+
+    --field-background: #020306;
+    --field-foreground: #F2F5FE;
+    --field-placeholder: #9B9EA8;
+    --field-border: #71747D;
+
+    --accent: #6097F9;
+    --accent-foreground: #000000;
+    --accent-hover: #7BA8F8;
+    --accent-soft: #2A3851;
+    --accent-soft-foreground: #E2ECFD;
+    --success: #29D574;
+    --success-foreground: #000000;
+    --success-soft: #1C3122;
+    --success-soft-foreground: #29D574;
+    --warning: #EEBC4A;
+    --warning-foreground: #000000;
+    --warning-soft: #322A1B;
+    --warning-soft-foreground: #EEBC4A;
+    --danger: #FD978A;
+    --danger-foreground: #000000;
+    --danger-soft: #3E231F;
+    --danger-soft-foreground: #FD978A;
+}
+
+@utility rounded-surface {
+    border-radius: min(32px, var(--radius-3xl));
+}
+
+@layer base {
+    body {
+        @apply bg-background text-foreground;
+    }
+}
+
+@layer components {
+    .rich-text {
+        @apply leading-relaxed break-words;
+
+        & > * + * {
+            @apply mt-3;
+        }
+
+        & h1,
+        & h2 {
+            @apply mt-6 text-xl font-semibold;
+        }
+
+        & h3,
+        & h4 {
+            @apply mt-5 text-lg font-semibold;
+        }
+
+        & a {
+            @apply font-medium text-link underline underline-offset-2;
+        }
+
+        & strong,
+        & b {
+            @apply font-semibold;
+        }
+
+        & ul {
+            @apply list-disc ps-6;
+        }
+
+        & ol {
+            @apply list-decimal ps-6;
+        }
+
+        & li + li {
+            @apply mt-1;
+        }
+
+        & blockquote {
+            @apply border-s-4 border-accent/60 ps-4 text-muted italic;
+        }
+
+        & img {
+            @apply h-auto max-w-full rounded-2xl;
+        }
+
+        & hr {
+            @apply border-separator;
+        }
+
+        /* Info / warning boxes (admin editor's <div data-callout>, RichText's [info] shortcodes). */
+        & [data-callout] {
+            @apply rounded-surface border px-4 py-3 text-sm;
+        }
+
+        & [data-callout='info'] {
+            @apply bg-accent-soft text-accent-soft-foreground border-accent/30;
+        }
+
+        & [data-callout='warning'] {
+            @apply border-warning/40 bg-warning-soft text-warning-soft-foreground;
+        }
+        & [data-callout] a {
+            @apply font-semibold text-current underline decoration-current/40 hover:decoration-current;
+        }
+
+        & .small {
+            @apply text-sm text-muted;
+        }
+
+        & table {
+            @apply w-full text-sm;
+        }
+
+        & td,
+        & th {
+            @apply border border-border px-2 py-1;
+        }
+    }
+}

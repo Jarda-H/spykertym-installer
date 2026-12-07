@@ -41,7 +41,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
-          version="$(node -p "require('./package.json').version")"
+          version="$(grep -m1 '"version"' package.json | sed -E 's/.*"([^"]+)",?/\1/')"
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match version v$version"
             exit 1
@@ -59,10 +59,9 @@ jobs:
             libxdo-dev \
             libssl-dev
 
-      - uses: actions/setup-node@v7
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 24
-          cache: npm
+          bun-version-file: package.json
 
       - name: Update Rust
         shell: bash
@@ -74,13 +73,13 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Install npm dependencies
-        run: npm ci
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
 
       - name: Build
         env:
           SALT: ${{ secrets.SALT }}
-        run: npx tauri build -- --locked
+        run: bun tauri build -- --locked
 
       - name: Rename binary
         shell: bash
