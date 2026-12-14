@@ -73,8 +73,12 @@ async function get<T>(path: string): Promise<T> {
 
 export const api = {
     games: () => get<{ games: GameListItem[] }>('get/games'),
-    game: (id: string | number) =>
-        get<{ game?: Game }>(`get/game?id=${encodeURIComponent(id)}`),
+    game: async (id: string | number): Promise<Game | undefined> => {
+        const { game } = await get<{ game?: Game | [] }>(
+            `get/game?id=${encodeURIComponent(id)}`,
+        );
+        return Array.isArray(game) ? undefined : game;
+    },
     latestVersions: () => get<LatestVersions>('get/latest-versions'),
     appVersion: () => get<AppVersion>('version'),
 };

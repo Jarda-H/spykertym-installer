@@ -1,6 +1,47 @@
-import { useEffect, useRef } from 'react';
+import { Button } from '@heroui/react';
+import { ChevronDown } from 'lucide-react';
+import { isValidElement, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
+
+export function nodeText(node: ReactNode): string {
+    if (Array.isArray(node)) {
+        return node.map(nodeText).join('');
+    }
+
+    if (isValidElement<{ children?: ReactNode }>(node)) {
+        return nodeText(node.props.children);
+    }
+
+    return typeof node === 'string' || typeof node === 'number'
+        ? String(node)
+        : '';
+}
+
+export function InstallLogDetails({ lines }: { lines: ReactNode[] }) {
+    const [open, setOpen] = useState(false);
+
+    return (
+        <div className="space-y-2">
+            <Button
+                size="sm"
+                variant="ghost"
+                aria-expanded={open}
+                className="text-muted"
+                onPress={() => setOpen(!open)}
+            >
+                <ChevronDown
+                    className={cn(
+                        'size-4 transition-transform',
+                        open && 'rotate-180',
+                    )}
+                />
+                {open ? 'Skrýt podrobnosti' : 'Zobrazit podrobnosti'}
+            </Button>
+            {open && <InstallLog lines={lines} className="max-h-40" />}
+        </div>
+    );
+}
 
 export function InstallLog({
     lines,

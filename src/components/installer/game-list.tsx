@@ -1,5 +1,6 @@
 import {
     Button,
+    Chip,
     Dropdown,
     EmptyState,
     Header,
@@ -8,13 +9,16 @@ import {
     SearchField,
     Skeleton,
 } from '@heroui/react';
-import { ListFilter } from 'lucide-react';
+import { ListFilter, WifiOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { useShowMessage } from '@/components/installer/message-dialog';
+import { useInstalledStatuses } from '@/hooks/use-installed-patches';
+import type { InstalledStatus } from '@/hooks/use-installed-patches';
+import { useOnline } from '@/hooks/use-online';
 import type { GameListItem } from '@/lib/api';
 import { api, ApiError } from '@/lib/api';
-import { getInstalledPatches } from '@/lib/installed-patches';
+import { offlineCache } from '@/lib/offline-cache';
 import { STRINGS } from '@/lib/config';
 import { steamCapsuleUrl } from '@/lib/steam';
 
@@ -31,6 +35,56 @@ const MIN_WIDTH = 360;
 
 function gameIcon(icon: string): string {
     return Number.isNaN(Number(icon)) ? icon : steamCapsuleUrl(icon);
+}
+
+function updatesLabel(count: number): string {
+    return `${count} ${count < 5 ? 'aktualizace' : 'aktualizací'}`;
+}
+
+function GameItem({
+    game,
+    status,
+}: {
+    game: GameListItem;
+    status: InstalledStatus | undefined;
+}) {
+    const isComplete = game.hotovo === 100;
+
+    return (
+        <ListBox.Item
+            id={String(game.id)}
+            textValue={game.hra}
+            className="w-full gap-3 rounded-2xl px-2 py-2 data-[selected=true]:bg-accent-soft data-[selected=true]:text-accent-soft-foreground"
+        >
+            <img
+                src={gameIcon(game.icon)}
+                alt=""
+                loading="lazy"
+                className="h-12 w-32 shrink-0 rounded-lg object-cover max-lg:hidden"
+            />
+            <div className="min-w-0 space-y-1">
+                <p className="truncate font-medium">{game.hra}</p>
+                {(status || !isComplete) && (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+                        {status && (
+                            <Chip
+                                size="sm"
+                                variant="soft"
+                                color={
+                                    status === 'outdated' ? 'warning' : 'success'
+                                }
+                            >
+                                {status === 'outdated'
+                                    ? 'Aktualizace'
+                                    : 'Nainstalováno'}
+                            </Chip>
+                        )}
+                        {!isComplete && `Přeloženo ${game.hotovo} %`}
+                    </div>
+                )}
+            </div>
+        </ListBox.Item>
+    );
 }
 
 function savedWidth(): number | null {
@@ -53,24 +107,45 @@ export function GameList({
     const [width, setWidth] = useState<number | null>(savedWidth);
     const navRef = useRef<HTMLElement>(null);
 
+    const online = useOnline();
+    const statuses = useInstalledStatuses();
+    const loaded = useRef(false);
+
     useEffect(() => {
+        if (loaded.current) {
+            return;
+        }
+
+        if (!online) {
+            setGames((current) => current ?? offlineCache.games());
+
+            return;
+        }
+
         api.games()
             .then((data) => {
                 if (!data.games) {
                     throw new ApiError(STRINGS.server_error);
                 }
 
-                setGames(
-                    [...data.games].sort((a, b) => a.hra.localeCompare(b.hra)),
+                const sorted = [...data.games].sort((a, b) =>
+                    a.hra.localeCompare(b.hra),
                 );
+                loaded.current = true;
+                setGames(sorted);
+                offlineCache.saveGames(sorted);
             })
-            .catch((e) =>
+            .catch((e) => {
+                if (!navigator.onLine) {
+                    return;
+                }
+
                 showMessage({
                     type: 'retry',
                     body: `Nastala chyba při načítání dat. ${e instanceof ApiError ? STRINGS.server_error : e}`,
-                }),
-            );
-    }, [showMessage]);
+                });
+            });
+    }, [online, showMessage]);
 
     useEffect(() => {
         if (selectedId) {
@@ -105,16 +180,20 @@ export function GameList({
     };
 
     const q = query.trim().toLowerCase();
-    const installed = filter.has('installed')
-        ? new Set(getInstalledPatches().map((p) => String(p.game)))
-        : null;
     const shown = (games ?? []).filter(
         (game) =>
             (!filter.has('patch') || game.patch) &&
             (!filter.has('complete') || game.hotovo === 100) &&
-            (!installed || installed.has(String(game.id))) &&
+            (!filter.has('installed') || statuses.has(String(game.id))) &&
             (!q || game.hra.toLowerCase().includes(q)),
     );
+    const isOutdated = (game: GameListItem) =>
+        statuses.get(String(game.id)) === 'outdated';
+    const mine = shown
+        .filter((game) => statuses.has(String(game.id)))
+        .sort((a, b) => Number(isOutdated(b)) - Number(isOutdated(a)));
+    const others = shown.filter((game) => !statuses.has(String(game.id)));
+    const updates = mine.filter(isOutdated).length;
 
     return (
         <nav
@@ -180,7 +259,12 @@ export function GameList({
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-                {games === null ? (
+                {games === null && !online ? (
+                    <EmptyState className="flex flex-col items-center gap-3 px-4 py-10 text-center">
+                        <WifiOff className="size-8 text-muted" />
+                        Seznam her se načte po připojení k internetu.
+                    </EmptyState>
+                ) : games === null ? (
                     <div className="space-y-2 px-2">
                         {Array.from({ length: 6 }, (_, i) => (
                             <Skeleton key={i} className="h-16 rounded-2xl" />
@@ -206,31 +290,37 @@ export function GameList({
                             </EmptyState>
                         )}
                     >
-                        {shown.map((game) => (
-                            <ListBox.Item
-                                key={String(game.id)}
-                                id={String(game.id)}
-                                textValue={game.hra}
-                                className="gap-3 rounded-2xl px-2 py-2 data-[selected=true]:bg-accent-soft data-[selected=true]:text-accent-soft-foreground"
-                            >
-                                <img
-                                    src={gameIcon(game.icon)}
-                                    alt=""
-                                    loading="lazy"
-                                    className="h-12 w-32 shrink-0 rounded-lg object-cover max-lg:hidden"
-                                />
-                                <div className="min-w-0">
-                                    <p className="truncate font-medium">
-                                        {game.hra}
-                                    </p>
-                                    {game.hotovo !== 100 && (
-                                        <p className="text-xs text-muted">
-                                            Přeloženo {game.hotovo} %
-                                        </p>
+                        {mine.length > 0 && (
+                            <ListBox.Section>
+                                <Header className="flex items-center justify-between gap-2">
+                                    Nainstalované češtiny
+                                    {updates > 0 && (
+                                        <span className="text-warning">
+                                            {updatesLabel(updates)}
+                                        </span>
                                     )}
-                                </div>
-                            </ListBox.Item>
-                        ))}
+                                </Header>
+                                {mine.map((game) => (
+                                    <GameItem
+                                        key={String(game.id)}
+                                        game={game}
+                                        status={statuses.get(String(game.id))}
+                                    />
+                                ))}
+                            </ListBox.Section>
+                        )}
+                        {others.length > 0 && (
+                            <ListBox.Section aria-label="Ostatní hry">
+                                {mine.length > 0 && <Header>Ostatní hry</Header>}
+                                {others.map((game) => (
+                                    <GameItem
+                                        key={String(game.id)}
+                                        game={game}
+                                        status={undefined}
+                                    />
+                                ))}
+                            </ListBox.Section>
+                        )}
                     </ListBox>
                 )}
             </div>

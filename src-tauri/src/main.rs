@@ -2,11 +2,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use futures::channel::oneshot;
+use futures::future::{AbortHandle, Abortable};
 use sha2::Digest;
 use std::fs::OpenOptions;
 use std::io;
 use std::io::Write;
 use std::process::Command;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, SystemTime};
 use tauri::Emitter;
@@ -167,8 +169,57 @@ async fn file_exists(path: String) -> Result<String, String> {
     }
 }
 
+static DOWNLOAD_ABORT: Mutex<Option<AbortHandle>> = Mutex::new(None);
+
+const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn download_error(prefix: &str, e: reqwest::Error) -> String {
+    if e.is_timeout() {
+        format!(
+            "{}: server {} sekund neposlal žádná data",
+            prefix,
+            DOWNLOAD_STALL_TIMEOUT.as_secs()
+        )
+    } else {
+        format!("{}: {}", prefix, e)
+    }
+}
+
 #[tauri::command]
 async fn download(url: String, filename: String, window: tauri::Window) -> Result<String, String> {
+    if !is_plain_name(&filename) {
+        return Err(format!("Neplatný název souboru: {}", filename));
+    }
+    let path = std::env::temp_dir().join(&filename);
+    let (handle, registration) = AbortHandle::new_pair();
+    *DOWNLOAD_ABORT.lock().unwrap() = Some(handle);
+
+    let result = Abortable::new(download_file(url, filename, window), registration)
+        .await
+        .unwrap_or_else(|_| Err("Stahování bylo zrušeno".into()));
+
+    *DOWNLOAD_ABORT.lock().unwrap() = None;
+
+    if result.is_err() {
+        // don't leave a partial file behind
+        let _ = std::fs::remove_file(&path);
+    }
+
+    result
+}
+
+#[tauri::command]
+fn cancel_download() {
+    if let Some(handle) = DOWNLOAD_ABORT.lock().unwrap().as_ref() {
+        handle.abort();
+    }
+}
+
+async fn download_file(
+    url: String,
+    filename: String,
+    window: tauri::Window,
+) -> Result<String, String> {
     if !is_plain_name(&filename) {
         return Err(format!("Neplatný název souboru: {}", filename));
     }
@@ -181,6 +232,8 @@ async fn download(url: String, filename: String, window: tauri::Window) -> Resul
     // Use reqwest's async client instead of blocking
     let client = reqwest::Client::builder()
         .user_agent(APP_USER_AGENT)
+        .connect_timeout(DOWNLOAD_STALL_TIMEOUT)
+        .read_timeout(DOWNLOAD_STALL_TIMEOUT)
         .build()
         .map_err(|e| format!("Nepodařilo se vytvořit HTTP klienta: {}", e))?;
 
@@ -188,7 +241,7 @@ async fn download(url: String, filename: String, window: tauri::Window) -> Resul
     let response = match client.get(&url).send().await {
         Ok(resp) => resp,
         Err(e) => {
-            return Err(format!("Nepodařilo se stáhnout soubor: {}", e));
+            return Err(download_error("Nepodařilo se stáhnout soubor", e));
         }
     };
 
@@ -285,7 +338,7 @@ async fn download(url: String, filename: String, window: tauri::Window) -> Resul
     while let Some(chunk_result) = stream.next().await {
         let chunk = match chunk_result {
             Ok(chunk) => chunk,
-            Err(e) => return Err(format!("Chyba při stahování: {}", e)),
+            Err(e) => return Err(download_error("Chyba při stahování", e)),
         };
 
         // Write the chunk to the file
@@ -1123,6 +1176,7 @@ fn main() {
             get_steam_vdf,
             file_exists,
             download,
+            cancel_download,
             unzip_file,
             patch_file,
             get_md5,

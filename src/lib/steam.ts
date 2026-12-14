@@ -6,7 +6,7 @@ import { normalizePath } from '@/lib/game-files';
 
 const STORE_APP = /https?:\/\/store\.steampowered\.com\/app\/(\d+)/;
 
-function steamAppId(url: string): string | null {
+export function steamAppId(url: string): string | null {
     return url.match(STORE_APP)?.[1] ?? null;
 }
 

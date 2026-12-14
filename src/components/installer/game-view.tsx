@@ -2,6 +2,7 @@ import { Alert, Button, Card, EmptyState, Spinner } from '@heroui/react';
 import { invoke } from '@tauri-apps/api/core';
 import { join } from '@tauri-apps/api/path';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { platform } from '@tauri-apps/plugin-os';
 import {
     Ban,
     Download,
@@ -9,8 +10,9 @@ import {
     RefreshCw,
     ShoppingCart,
     Trash2,
+    WifiOff,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { SiSteam } from 'react-icons/si';
 import { InstallDialog } from '@/components/installer/install-dialog';
 import { useShowMessage } from '@/components/installer/message-dialog';
@@ -20,10 +22,11 @@ import { SectionTitle } from '@/components/site/page-header';
 import { ProgressRing } from '@/components/site/progress-ring';
 import { RichText } from '@/components/site/rich-text';
 import { useGame } from '@/hooks/use-game';
+import { useOnline } from '@/hooks/use-online';
 import { STRINGS } from '@/lib/config';
 import { formatDateTime } from '@/lib/format';
 import { isSafeRelativePath } from '@/lib/game-files';
-import { isSteamLink, openStoreLink } from '@/lib/steam';
+import { isSteamLink, openStoreLink, steamAppId } from '@/lib/steam';
 
 function newLinesToParagraphs(text: string): string {
     return `<p>${text.replaceAll('\n', '</p><p>')}</p>`;
@@ -34,13 +37,30 @@ export function GameView({ gameId }: { gameId: string | null }) {
     const state = useGame(gameId, (body) => showMessage({ body }));
     const [installOpen, setInstallOpen] = useState(false);
     const [uninstallOpen, setUninstallOpen] = useState(false);
-    const { game, folder, loading } = state;
+    const online = useOnline();
+    const { game, folder, loading, needsReload, reload } = state;
+    const dialogOpen = installOpen || uninstallOpen;
+
+    useEffect(() => {
+        if (online && needsReload && !dialogOpen) {
+            reload();
+        }
+    }, [online, needsReload, dialogOpen]);
 
     if (!gameId || state.notFound || (!game && !loading)) {
         return (
             <main className="flex flex-1 items-center justify-center">
                 <EmptyState className="flex flex-col items-center gap-3 text-lg">
-                    {state.notFound ? 'Hra nebyla nalezena' : 'Vyberte hru'}
+                    {state.loadFailed && needsReload && (
+                        <WifiOff className="size-10 text-muted" />
+                    )}
+                    {state.notFound
+                        ? 'Hra nebyla nalezena'
+                        : !gameId || !state.loadFailed
+                          ? 'Vyberte hru'
+                          : needsReload
+                            ? 'Hra se načte po připojení k internetu'
+                            : 'Hru se nepodařilo načíst'}
                 </EmptyState>
             </main>
         );
@@ -66,6 +86,7 @@ export function GameView({ gameId }: { gameId: string | null }) {
                 return;
             }
 
+            state.checkFolder();
             setInstallOpen(true);
         } catch (e) {
             showMessage({
@@ -87,7 +108,13 @@ export function GameView({ gameId }: { gameId: string | null }) {
             return;
         }
 
-        await openUrl(await join(state.gamePath, exe)).catch((e) =>
+        const appId = steamAppId(game?.steam ?? '');
+        const target =
+            platform() !== 'windows' && appId
+                ? `steam://rungameid/${appId}`
+                : await join(state.gamePath, exe);
+
+        await openUrl(target).catch((e) =>
             showMessage({ body: `Hru nelze spustit - ${e}` }),
         );
     };
@@ -131,13 +158,18 @@ export function GameView({ gameId }: { gameId: string | null }) {
 
                     <div className="space-y-8 px-8 pt-2 pb-12">
                         <div className="flex flex-wrap gap-2">
-                            {state.isUpdateAvailable ? (
-                                <Button size="lg" onPress={openInstall}>
+                            {state.pathLoading && !installOpen ? (
+                                <Button size="lg" variant="secondary" isDisabled>
+                                    <Spinner size="sm" color="current" />
+                                    Kontroluji soubory
+                                </Button>
+                            ) : state.isUpdateAvailable ? (
+                                <Button size="lg" isDisabled={!online} onPress={openInstall}>
                                     <RefreshCw className="size-5" />
                                     Aktualizovat
                                 </Button>
                             ) : installed && isPatched ? (
-                                <Button size="lg" variant="secondary" onPress={openInstall}>
+                                <Button size="lg" variant="secondary" isDisabled={!online} onPress={openInstall}>
                                     <RefreshCw className="size-5" />
                                     Přeinstalovat
                                 </Button>
@@ -145,6 +177,7 @@ export function GameView({ gameId }: { gameId: string | null }) {
                                 <Button
                                     size="lg"
                                     className="bg-success text-success-foreground"
+                                    isDisabled={!online}
                                     onPress={openInstall}
                                 >
                                     <Download className="size-5" />
@@ -289,6 +322,7 @@ export function GameView({ gameId }: { gameId: string | null }) {
                         state={state}
                         isOpen={installOpen}
                         onClose={() => setInstallOpen(false)}
+                        onPlay={openGame}
                         showMessage={showMessage}
                     />
                     <UninstallDialog

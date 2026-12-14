@@ -12,19 +12,39 @@ import {
 } from '@heroui/react';
 import { desktopDir } from '@tauri-apps/api/path';
 import { open as openFolderDialog } from '@tauri-apps/plugin-dialog';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import {
-    ArrowRight,
+    Check,
     CircleCheck,
+    Copy,
+    Download,
+    FolderCheck,
     FolderOpen,
+    History,
+    Languages,
+    Play,
+    RotateCw,
+    ShieldCheck,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { InstallLog } from '@/components/installer/install-log';
+import { DialogSuccess } from '@/components/installer/dialog-success';
+import { InstallLogDetails, nodeText } from '@/components/installer/install-log';
+import { InstallProgress } from '@/components/installer/install-progress';
 import type { Message } from '@/components/installer/message-dialog';
+import { TaskProgress } from '@/components/installer/task-progress';
+import { useMarkBusy } from '@/hooks/use-busy';
 import type { GameState } from '@/hooks/use-game';
+import { useOnline } from '@/hooks/use-online';
+import { CONTACT_URL } from '@/lib/config';
 import { formatDateTime } from '@/lib/format';
-import { checkPatch, exePath, fileExists } from '@/lib/game-files';
-import type { LockedFiles } from '@/lib/install';
+import {
+    checkPatch,
+    exePath,
+    fileExists,
+    normalizePath,
+} from '@/lib/game-files';
+import type { InstallProgress as Progress, LockedFiles } from '@/lib/install';
 import { installPatch } from '@/lib/install';
 
 type Step = 'path' | 'install' | 'done' | 'error';
@@ -48,6 +68,36 @@ function StatusAlert({
             </Alert.Content>
         </Alert>
     );
+}
+
+function SummaryRow({
+    icon,
+    label,
+    title,
+    children,
+}: {
+    icon: ReactNode;
+    label: string;
+    title?: string;
+    children: ReactNode;
+}) {
+    return (
+        <li className="flex items-center gap-4 py-3">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-soft-foreground">
+                {icon}
+            </span>
+            <div className="min-w-0 flex-1 text-sm">
+                <p className="text-muted">{label}</p>
+                <p title={title} className="truncate font-medium">
+                    {children}
+                </p>
+            </div>
+        </li>
+    );
+}
+
+function folderName(path: string): string {
+    return normalizePath(path).split('/').filter(Boolean).pop() ?? path;
 }
 
 function lockedFilesMessage({ inUse, noRw, isZip }: LockedFiles): Message {
@@ -102,15 +152,24 @@ export function InstallDialog({
     state,
     isOpen,
     onClose,
+    onPlay,
     showMessage,
 }: {
     state: GameState;
     isOpen: boolean;
     onClose: () => void;
+    onPlay: () => void;
     showMessage: (message: Message) => void;
 }) {
     const [step, setStep] = useState<Step>('path');
     const [log, setLog] = useState<ReactNode[]>([]);
+    const [progress, setProgress] = useState<Progress>({ phase: 'check' });
+    const [copied, setCopied] = useState(false);
+    const [cancelling, setCancelling] = useState(false);
+    const abort = useRef<AbortController | null>(null);
+    const [editing, setEditing] = useState(false);
+    const online = useOnline();
+    useMarkBusy(step === 'install');
     const { game, gamePath, folder, pathLoading } = state;
     const { gameVersion, usablePatches, patchOffset, installedPatch, isFolderOk, isBackup } =
         folder;
@@ -122,6 +181,15 @@ export function InstallDialog({
     const gameId = state.gameId;
     const patch = game.patches[patchOffset];
     const running = step === 'install';
+    const isUpdate = gameVersion === 'patched' && patchOffset !== installedPatch;
+    const checking = pathLoading && !editing;
+    const showSummary =
+        !editing &&
+        !pathLoading &&
+        gamePath !== '' &&
+        patch !== undefined &&
+        usablePatches[0] === patchOffset &&
+        (isFolderOk || isBackup);
 
     const close = () => {
         if (running) {
@@ -129,6 +197,7 @@ export function InstallDialog({
         }
 
         setStep('path');
+        setEditing(false);
         onClose();
     };
 
@@ -153,6 +222,8 @@ export function InstallDialog({
         const lines: ReactNode[] = ['Probíhá kontrola souborů'];
         const update = () => setLog([...lines]);
         update();
+        setProgress({ phase: 'check' });
+        setCopied(false);
         setStep('install');
 
         if (!patch.exe) {
@@ -170,10 +241,15 @@ export function InstallDialog({
 
         if (!fits) {
             showMessage({ body: 'Zvolená složka neobsahuje hru.' });
+            setEditing(true);
             setStep('path');
 
             return;
         }
+
+        const controller = new AbortController();
+        abort.current = controller;
+        setCancelling(false);
 
         const result = await installPatch({
             gameId,
@@ -183,6 +259,8 @@ export function InstallDialog({
             installedPatch,
             gameVersion,
             isBackup,
+            onProgress: setProgress,
+            signal: controller.signal,
             log: {
                 add: (line) => {
                     lines.push(line);
@@ -198,6 +276,8 @@ export function InstallDialog({
         if (result.status === 'locked') {
             showMessage(lockedFilesMessage(result.files));
             setStep('path');
+        } else if (result.status === 'cancelled') {
+            setStep('path');
         } else if (result.status === 'error') {
             if (result.revertedToOriginal) {
                 state.markUninstalled();
@@ -210,10 +290,21 @@ export function InstallDialog({
         }
     };
 
-    const title =
-        gameVersion === 'patched' && patchOffset !== installedPatch
-            ? 'Aktualizace překladu'
-            : 'Instalace překladu';
+    const copyLog = async () => {
+        const text = [
+            `${game.hra} - čeština ${patch?.version ?? ''}`,
+            ...log.map(nodeText),
+        ].join('\n');
+
+        try {
+            await navigator.clipboard.writeText(text);
+            setCopied(true);
+        } catch (e) {
+            showMessage({ body: `Log se nepodařilo zkopírovat - ${e}` });
+        }
+    };
+
+    const title = isUpdate ? 'Aktualizace překladu' : 'Instalace překladu';
 
     return (
         <Modal.Backdrop
@@ -223,7 +314,7 @@ export function InstallDialog({
             isKeyboardDismissDisabled={running}
         >
             <Modal.Container size="lg" scroll="inside">
-                <Modal.Dialog className="sm:max-w-3xl">
+                <Modal.Dialog className="sm:max-w-xl">
                     {!running && <Modal.CloseTrigger />}
 
                     {step === 'path' && (
@@ -232,110 +323,167 @@ export function InstallDialog({
                                 <Modal.Heading>{title}</Modal.Heading>
                             </Modal.Header>
                             <Modal.Body className="space-y-4">
-                                <div className="flex items-end gap-2">
-                                    <TextField
-                                        value={gamePath}
-                                        onChange={state.changePath}
-                                        fullWidth
-                                        variant="secondary"
-                                    >
-                                        <Label>Cesta ke hře</Label>
-                                        <Input placeholder="Vyberte složku s hrou" />
-                                    </TextField>
-                                    <Button variant="secondary" onPress={browse}>
-                                        <FolderOpen className="size-4" />
-                                        Vybrat
-                                    </Button>
-                                </div>
-
-                                <Select
-                                    fullWidth
-                                    variant="secondary"
-                                    value={String(patchOffset)}
-                                    onChange={(key) => key !== null && state.selectPatch(Number(key))}
-                                    isDisabled={game.patches.length < 2}
-                                >
-                                    <Label>Verze češtiny</Label>
-                                    <Select.Trigger>
-                                        <Select.Value />
-                                        <Select.Indicator />
-                                    </Select.Trigger>
-                                    <Select.Popover maxHeight={320}>
-                                        <ListBox>
-                                            {game.patches.map((p, index) => (
-                                                <ListBox.Item
-                                                    key={index}
-                                                    id={String(index)}
-                                                    textValue={`${p.changelog} (${p.version}) – ${formatDateTime(p.release)}`}
-                                                    className="flex-col items-start gap-0.5"
+                                {checking ? (
+                                    <div className="space-y-2">
+                                        <TaskProgress label="Probíhá kontrola souborů hry" />
+                                        <p className="min-h-5 truncate text-muted">
+                                            {state.loadingText}
+                                        </p>
+                                    </div>
+                                ) : showSummary ? (
+                                    <>
+                                        <ul className="divide-y divide-separator rounded-2xl bg-surface-secondary px-4">
+                                            <SummaryRow
+                                                icon={<FolderCheck className="size-5" />}
+                                                label="Hra nalezena ve složce"
+                                                title={gamePath}
+                                            >
+                                                {folderName(gamePath)}
+                                            </SummaryRow>
+                                            <SummaryRow
+                                                icon={<Languages className="size-5" />}
+                                                label={`Čeština vydaná ${formatDateTime(patch.release)}`}
+                                            >
+                                                {patch.changelog} ({patch.version})
+                                            </SummaryRow>
+                                            {gameVersion === 'patched' && (
+                                                <SummaryRow
+                                                    icon={<History className="size-5" />}
+                                                    label="Teď máte nainstalovanou"
                                                 >
-                                                    <span className="font-medium">
-                                                        {p.changelog} ({p.version})
-                                                    </span>
-                                                    <span className="flex flex-wrap items-center gap-2 text-xs text-muted">
-                                                        {formatDateTime(p.release)}
-                                                        {gamePath && !usablePatches.includes(index) && (
-                                                            <Chip size="sm" color="warning">
-                                                                Není pro vaši verzi hry
-                                                            </Chip>
-                                                        )}
-                                                    </span>
-                                                </ListBox.Item>
-                                            ))}
-                                        </ListBox>
-                                    </Select.Popover>
-                                </Select>
+                                                    {isUpdate
+                                                        ? `Verzi ${state.installedVersion}`
+                                                        : 'Stejnou verzi'}
+                                                </SummaryRow>
+                                            )}
+                                        </ul>
+                                    </>
+                                ) : (
+                                    <>
+                                        <div className="flex items-end gap-2">
+                                            <TextField
+                                                value={gamePath}
+                                                onChange={(path) => {
+                                                    setEditing(true);
+                                                    state.typePath(path);
+                                                }}
+                                                fullWidth
+                                                variant="secondary"
+                                            >
+                                                <Label>Cesta ke hře</Label>
+                                                <Input placeholder="Vyberte složku s hrou" />
+                                            </TextField>
+                                            <Button variant="secondary" onPress={browse}>
+                                                <FolderOpen className="size-4" />
+                                                Vybrat
+                                            </Button>
+                                        </div>
 
-                                {pathLoading ? (
-                                    <StatusAlert
-                                        status="accent"
-                                        icon={<Spinner size="sm" color="current" />}
-                                    >
-                                        Probíhá kontrola složky
-                                    </StatusAlert>
-                                ) : !gamePath ? null : gameVersion === 'unknown' ||
-                                  !usablePatches.includes(patchOffset) ? (
-                                    <StatusAlert status="warning">
-                                        {usablePatches.length
-                                            ? 'Zvolte jiný patch. Tento patch není určen pro vaši verzi hry.'
-                                            : 'Zdá se, že nemáte zvolenou složku s hrou.'}
-                                    </StatusAlert>
-                                ) : usablePatches[0] !== patchOffset && isFolderOk ? (
-                                    <StatusAlert status="warning">
-                                        K dispozici je novější verze.
-                                        <Button
-                                            size="sm"
+                                        <Select
+                                            fullWidth
                                             variant="secondary"
-                                            onPress={() => state.selectPatch(usablePatches[0])}
+                                            value={String(patchOffset)}
+                                            onChange={(key) => {
+                                                if (key !== null) {
+                                                    setEditing(true);
+                                                    state.selectPatch(Number(key));
+                                                }
+                                            }}
+                                            isDisabled={game.patches.length < 2}
                                         >
-                                            Vybrat nejnovější
-                                        </Button>
-                                    </StatusAlert>
-                                ) : isFolderOk || isBackup ? (
-                                    <StatusAlert
-                                        status="success"
-                                        icon={<CircleCheck className="size-5" />}
-                                    >
-                                        {isFolderOk
-                                            ? 'Byla nalezena složka s hrou'
-                                            : `Čeština je již nainstalována (${patch?.version})`}
-                                    </StatusAlert>
-                                ) : null}
+                                            <Label>Verze češtiny</Label>
+                                            <Select.Trigger>
+                                                <Select.Value />
+                                                <Select.Indicator />
+                                            </Select.Trigger>
+                                            <Select.Popover maxHeight={320}>
+                                                <ListBox>
+                                                    {game.patches.map((p, index) => (
+                                                        <ListBox.Item
+                                                            key={index}
+                                                            id={String(index)}
+                                                            textValue={`${p.changelog} (${p.version}) – ${formatDateTime(p.release)}`}
+                                                            className="flex-col items-start gap-0.5"
+                                                        >
+                                                            <span className="font-medium">
+                                                                {p.changelog} ({p.version})
+                                                            </span>
+                                                            <span className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                                                                {formatDateTime(p.release)}
+                                                                {gamePath && !pathLoading && !usablePatches.includes(index) && (
+                                                                    <Chip size="sm" color="warning">
+                                                                        Není pro vaši verzi hry
+                                                                    </Chip>
+                                                                )}
+                                                            </span>
+                                                        </ListBox.Item>
+                                                    ))}
+                                                </ListBox>
+                                            </Select.Popover>
+                                        </Select>
+
+                                        {pathLoading ? (
+                                            <StatusAlert
+                                                status="accent"
+                                                icon={<Spinner size="sm" color="current" />}
+                                            >
+                                                Probíhá kontrola složky
+                                            </StatusAlert>
+                                        ) : !gamePath ? null : gameVersion === 'unknown' ||
+                                          !usablePatches.includes(patchOffset) ? (
+                                            <StatusAlert status="warning">
+                                                {usablePatches.length
+                                                    ? 'Zvolte jiný patch. Tento patch není určen pro vaši verzi hry.'
+                                                    : 'Zdá se, že nemáte zvolenou složku s hrou.'}
+                                            </StatusAlert>
+                                        ) : usablePatches[0] !== patchOffset && isFolderOk ? (
+                                            <StatusAlert status="warning">
+                                                K dispozici je novější verze.
+                                                <Button
+                                                    size="sm"
+                                                    variant="secondary"
+                                                    onPress={() => state.selectPatch(usablePatches[0])}
+                                                >
+                                                    Vybrat nejnovější
+                                                </Button>
+                                            </StatusAlert>
+                                        ) : isFolderOk || isBackup ? (
+                                            <StatusAlert
+                                                status="success"
+                                                icon={<CircleCheck className="size-5" />}
+                                            >
+                                                {isFolderOk
+                                                    ? 'Byla nalezena složka s hrou'
+                                                    : `Čeština je již nainstalována (${patch?.version})`}
+                                            </StatusAlert>
+                                        ) : null}
+                                    </>
+                                )}
                             </Modal.Body>
                             <Modal.Footer>
+                                {showSummary && (
+                                    <Button
+                                        variant="secondary"
+                                        className="mr-auto"
+                                        onPress={() => setEditing(true)}
+                                    >
+                                        Změnit
+                                    </Button>
+                                )}
                                 <Button
                                     isDisabled={
+                                        !online ||
                                         pathLoading ||
                                         (gameVersion !== 'patched' && !isFolderOk)
                                     }
                                     onPress={install}
                                 >
+                                    <Download className="size-4" />
                                     {gameVersion !== 'patched'
                                         ? 'Instalovat'
                                         : installedPatch === patchOffset
                                           ? 'Přeinstalovat'
                                           : 'Aktualizovat'}
-                                    <ArrowRight className="size-4" />
                                 </Button>
                             </Modal.Footer>
                         </>
@@ -344,50 +492,96 @@ export function InstallDialog({
                     {running && (
                         <>
                             <Modal.Header>
-                                <Modal.Heading className="flex items-center gap-3">
-                                    <Spinner size="sm" />
-                                    Instalace
-                                </Modal.Heading>
+                                <Modal.Heading>{title}</Modal.Heading>
                             </Modal.Header>
-                            <Modal.Body>
-                                <InstallLog lines={log} />
+                            <Modal.Body className="space-y-4">
+                                <InstallProgress progress={progress} />
+                                <InstallLogDetails lines={log} />
                             </Modal.Body>
+                            {progress.phase === 'download' && (
+                                <Modal.Footer>
+                                    <Button
+                                        variant="secondary"
+                                        isDisabled={cancelling}
+                                        onPress={() => {
+                                            setCancelling(true);
+                                            abort.current?.abort();
+                                        }}
+                                    >
+                                        Zrušit
+                                    </Button>
+                                </Modal.Footer>
+                            )}
                         </>
                     )}
 
-                    {(step === 'done' || step === 'error') && (
+                    {step === 'done' && (
+                            <Modal.Body className="space-y-4">
+                                <DialogSuccess title="Čeština je nainstalovaná" />
+                                <div className="flex flex-col gap-2">
+                                    <Button
+                                        fullWidth
+                                        size="lg"
+                                        onPress={() => {
+                                            close();
+                                            onPlay();
+                                        }}
+                                    >
+                                        <Play className="size-5" />
+                                        Spustit hru
+                                    </Button>
+                                    <Button
+                                        fullWidth
+                                        size="lg"
+                                        variant="secondary"
+                                        onPress={close}
+                                    >
+                                        Zavřít
+                                    </Button>
+                                </div>
+                                <InstallLogDetails lines={log} />
+                            </Modal.Body>
+                    )}
+
+                    {step === 'error' && (
                         <>
                             <Modal.Header>
-                                <Modal.Heading>
-                                    {step === 'done' ? 'Hotovo' : 'Chyba'}
-                                </Modal.Heading>
+                                <Modal.Heading>Chyba</Modal.Heading>
                             </Modal.Header>
                             <Modal.Body className="space-y-4">
-                                {step === 'done' ? (
-                                    <StatusAlert
-                                        status="success"
-                                        icon={<CircleCheck className="size-5" />}
-                                    >
-                                        Instalace byla dokončena.
-                                    </StatusAlert>
-                                ) : (
-                                    <Alert status="danger">
-                                        <Alert.Indicator />
-                                        <Alert.Content>
-                                            <Alert.Title>
-                                                Při instalaci nastala chyba!
-                                            </Alert.Title>
-                                            <Alert.Description>
-                                                Pokud se chyba opakuje,
-                                                kontaktujte nás.
-                                            </Alert.Description>
-                                        </Alert.Content>
-                                    </Alert>
-                                )}
-                                <InstallLog lines={log} className="max-h-40" />
+                                <Alert status="danger">
+                                    <Alert.Indicator />
+                                    <Alert.Content>
+                                        <Alert.Title>
+                                            Při instalaci nastala chyba!
+                                        </Alert.Title>
+                                        <Alert.Description>
+                                            Pokud se chyba opakuje, pošlete nám
+                                            zkopírovaný log.
+                                        </Alert.Description>
+                                    </Alert.Content>
+                                </Alert>
+                                <InstallLogDetails lines={log} />
                             </Modal.Body>
                             <Modal.Footer>
-                                <Button onPress={close}>Zavřít</Button>
+                                <Button
+                                    variant="ghost"
+                                    onPress={() => openUrl(CONTACT_URL)}
+                                >
+                                    Kontaktovat nás
+                                </Button>
+                                <Button variant="secondary" onPress={copyLog}>
+                                    {copied ? (
+                                        <Check className="size-4" />
+                                    ) : (
+                                        <Copy className="size-4" />
+                                    )}
+                                    {copied ? 'Zkopírováno' : 'Kopírovat log'}
+                                </Button>
+                                <Button isDisabled={!online} onPress={install}>
+                                    <RotateCw className="size-4" />
+                                    Zkusit znovu
+                                </Button>
                             </Modal.Footer>
                         </>
                     )}

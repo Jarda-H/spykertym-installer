@@ -1,12 +1,12 @@
-import { Button, Dropdown, Header, Label, Separator } from '@heroui/react';
+import { Dropdown, Header, Label, Separator } from '@heroui/react';
 import { getVersion } from '@tauri-apps/api/app';
-import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { message } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { platform } from '@tauri-apps/plugin-os';
 import {
     ChevronRight,
+    CircleArrowDown,
     ExternalLink,
     History,
     MessageSquareWarning,
@@ -23,11 +23,14 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { SiGithub } from 'react-icons/si';
 import logo from '@/assets/logo.png';
+import { AppUpdateDialog } from '@/components/installer/app-update-dialog';
 import { useShowMessage } from '@/components/installer/message-dialog';
+import { useBusy } from '@/hooks/use-busy';
 import { api, ApiError } from '@/lib/api';
 import {
     API_ENDPOINT,
     API_MODE_KEY,
+    CONTACT_URL,
     IS_PROD,
 } from '@/lib/config';
 import { formatDateTime } from '@/lib/format';
@@ -37,6 +40,8 @@ import type { Theme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 
 const appWindow = getCurrentWebviewWindow();
+
+const UPDATE_PROMPTED_KEY = 'update-prompted';
 
 function versionChannel(): string | null {
     if (API_ENDPOINT.startsWith('https://beta')) {
@@ -68,9 +73,11 @@ function TitlebarButton({
     onPress,
     children,
     className,
+    isDisabled,
 }: {
     label: string;
     onPress: () => void;
+    isDisabled?: boolean;
     children: ReactNode;
     className?: string;
 }) {
@@ -78,9 +85,11 @@ function TitlebarButton({
         <button
             type="button"
             aria-label={label}
+            title={label}
+            disabled={isDisabled}
             onClick={onPress}
             className={cn(
-                'inline-flex h-full w-11 items-center justify-center text-foreground/80 transition-colors hover:bg-default hover:text-foreground',
+                'inline-flex h-full w-11 items-center justify-center text-foreground/80 transition-colors hover:bg-default hover:text-foreground disabled:pointer-events-none disabled:opacity-50',
                 className,
             )}
         >
@@ -135,7 +144,8 @@ export function Titlebar({
     const [update, setUpdate] = useState<{ version: string; link: string } | null>(
         null,
     );
-    const [updating, setUpdating] = useState(false);
+    const [updateOpen, setUpdateOpen] = useState(false);
+    const busy = useBusy();
     const [menuOpen, setMenuOpen] = useState(false);
     const [theme, setThemeState] = useState<Theme>(getTheme);
     const usingProdApi = localStorage.getItem(API_MODE_KEY) === 'prod';
@@ -165,25 +175,18 @@ export function Titlebar({
         };
     }, []);
 
-    const updateApp = async () => {
-        if (!update) {
+    useEffect(() => {
+        if (
+            !update ||
+            busy ||
+            localStorage.getItem(UPDATE_PROMPTED_KEY) === update.version
+        ) {
             return;
         }
 
-        setUpdating(true);
-
-        try {
-            await invoke('update_the_app', { url: update.link });
-            setUpdate(null);
-        } catch (e) {
-            await message(
-                `Aktualizace se nezdařila. Aktualizaci si prosím stáhněte z webu nebo to zkuste později. Chyba: ${e}`,
-                { okLabel: 'OK', title: 'Chyba', kind: 'error' },
-            );
-        } finally {
-            setUpdating(false);
-        }
-    };
+        localStorage.setItem(UPDATE_PROMPTED_KEY, update.version);
+        setUpdateOpen(true);
+    }, [update]);
 
     const checkTranslationUpdates = async () => {
         const local = getInstalledPatches();
@@ -314,14 +317,14 @@ export function Titlebar({
                 className="flex h-full items-center"
             >
                 {update && (
-                    <Button
-                        size="sm"
-                        className="mr-2 h-7 bg-success text-success-foreground"
-                        isPending={updating}
-                        onPress={updateApp}
+                    <TitlebarButton
+                        label={`Aktualizovat na ${update.version}`}
+                        isDisabled={busy}
+                        onPress={() => setUpdateOpen(true)}
+                        className="text-success hover:text-success"
                     >
-                        Aktualizovat na {update.version}
-                    </Button>
+                        <CircleArrowDown className="size-5" />
+                    </TitlebarButton>
                 )}
                 <Dropdown isOpen={menuOpen} onOpenChange={setMenuOpen}>
                     <Dropdown.Trigger
@@ -337,7 +340,7 @@ export function Titlebar({
                                 if (key === 'updates') {
                                     checkTranslationUpdates();
                                 } else if (key === 'feedback') {
-                                    openUrl('https://spykertym.cz/kontakt');
+                                    openUrl(CONTACT_URL);
                                 } else if (key === 'github') {
                                     openUrl('https://github.com/Jarda-H/spykertym-installer/');
                                 } else if (key === 'privacy') {
@@ -429,6 +432,14 @@ export function Titlebar({
                     <X className="size-4" />
                 </TitlebarButton>
             </div>
+            {update && (
+                <AppUpdateDialog
+                    version={version}
+                    update={update}
+                    isOpen={updateOpen}
+                    onClose={() => setUpdateOpen(false)}
+                />
+            )}
         </header>
     );
 }

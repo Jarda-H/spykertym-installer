@@ -10,10 +10,14 @@ export const API_ENDPOINT =
         ? PROD_ENDPOINT
         : LOCAL_ENDPOINT;
 
+export const RELEASES_URL =
+    'https://github.com/Jarda-H/spykertym-installer/releases';
+export const CONTACT_URL = 'https://spykertym.cz/kontakt';
+
 export const STRINGS = {
     server_error: 'Chyba na straně serveru, zkuste to prosím později.',
     steam_open_error: 'Nepodařilo se otevřít Steam.',
-    no_internet: 'Pro fungování se musíte připojit k internetu.',
+    offline: 'Jste offline. Instalace a aktualizace budou dostupné po připojení k internetu.',
 };
 
 export function debugPrint(...args: unknown[]) {

@@ -1,11 +1,13 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import { basename, join } from '@tauri-apps/api/path';
 import type { ReactNode } from 'react';
 import type { Game } from '@/lib/api';
 import { sendInstallLog, serverUrl } from '@/lib/api';
 import { debugPrint } from '@/lib/config';
+import type { DownloadState } from '@/lib/download';
+import { EMPTY_DOWNLOAD, runDownload } from '@/lib/download';
+import { formatSize } from '@/lib/format';
 import type { GameVersion } from '@/lib/game-files';
 import { fileExists, normalizePath, patchFilePath } from '@/lib/game-files';
 
@@ -13,6 +15,11 @@ export type InstallLog = {
     add: (line: ReactNode) => void;
     replaceLast: (line: ReactNode) => void;
 };
+
+export type InstallProgress =
+    | { phase: 'check' }
+    | ({ phase: 'download' } & DownloadState)
+    | { phase: 'apply'; done: number; total: number | null };
 
 export type InstallContext = {
     gameId: string;
@@ -23,12 +30,15 @@ export type InstallContext = {
     gameVersion: GameVersion;
     isBackup: boolean;
     log: InstallLog;
+    onProgress: (progress: InstallProgress) => void;
+    signal: AbortSignal;
 };
 
 export type LockedFiles = { inUse: string[]; noRw: string[]; isZip: boolean };
 
 export type InstallResult =
     | { status: 'done' }
+    | { status: 'cancelled' }
     | { status: 'locked'; files: LockedFiles }
     | { status: 'error'; revertedToOriginal: boolean };
 
@@ -40,25 +50,6 @@ type InstallFilesError = {
     to: string;
     rollback_failed: string[];
 };
-
-type DownloadProgress = {
-    percentage: number;
-    speed: number;
-    downloaded: number;
-    total: number;
-};
-
-function formatSize(bytes: number): string {
-    if (bytes < 1024) {
-        return `${bytes} B`;
-    }
-
-    if (bytes < 1024 * 1024) {
-        return `${Math.round((bytes / 1024) * 10) / 10} KB`;
-    }
-
-    return `${Math.round((bytes / 1024 / 1024) * 10) / 10} MB`;
-}
 
 async function findLockedFiles(
     ctx: InstallContext,
@@ -141,7 +132,13 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
     const zipFolder = filename.replace(/\.[^.]*$/, '');
     const jsonLog: string[] = [];
     let error = false;
+    const fail = (message: ReactNode, logLine: string) => {
+        log.add(message);
+        jsonLog.push(`[ERROR] ${logLine}`);
+        error = true;
+    };
 
+    ctx.onProgress({ phase: 'download', ...EMPTY_DOWNLOAD });
     log.replaceLast('Stahuji zip s češtinou');
     jsonLog.push(
         isPatch
@@ -150,49 +147,41 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
     );
     debugPrint(`[install] Downloading zip: ${downloadUrl}`);
 
-    // Cast: TS would narrow it to null, it is set in the listener.
-    let progress = null as DownloadProgress | null;
-    const unlisten = await listen<DownloadProgress>(
-        'download:progress',
-        (event) => {
-            progress = event.payload;
-        },
-    );
-    const interval = setInterval(() => {
-        const dl = progress;
-
-        if (!dl || dl.percentage > 100) {
-            return;
-        }
-
-        log.replaceLast(
-            Math.round(dl.percentage) === 100
-                ? `Stahování dokončeno - ${formatSize(dl.total)}`
-                : `Stahování: ${Math.round(dl.percentage)}% - ${formatSize(dl.downloaded)} z ${formatSize(dl.total)} (${Math.round(dl.speed * 100) / 100} MB/s)`,
-        );
-    }, 200);
-
     try {
-        await invoke('download', { url: downloadUrl, filename });
+        const size = await runDownload(
+            'download',
+            { url: downloadUrl, filename },
+            ctx.signal,
+            (state) => {
+                const speed =
+                    state.speed === null ? '' : ` (${formatSize(state.speed)}/s)`;
+
+                ctx.onProgress({ phase: 'download', ...state });
+                log.replaceLast(
+                    state.percentage === null
+                        ? `Stahování: ${formatSize(state.downloaded)}${speed}`
+                        : `Stahování: ${Math.round(state.percentage)} % - ${formatSize(state.downloaded)} z ${formatSize(state.total)}${speed}`,
+                );
+            },
+        );
         log.replaceLast('Zip byl stažen');
 
-        if (progress) {
-            jsonLog.push(`[OK] ZIP ${formatSize(progress.total)}`);
-        }
-
+        jsonLog.push(`[OK] ZIP ${formatSize(size)}`);
         jsonLog.push('[OK] Zip byl stažen');
     } catch (err) {
-        log.add(`Chyba při stahování zipu - ${err}`);
-        jsonLog.push(`[ERROR] Chyba při stahování zipu - ${err}`);
-        error = true;
-    } finally {
-        clearInterval(interval);
-        unlisten();
+        if (ctx.signal.aborted) {
+            return { status: 'cancelled' };
+        }
+
+        const message = `Chyba při stahování zipu - ${err}`;
+        fail(message, message);
     }
 
     let patchFiles: string[] = [];
 
     if (!error) {
+        ctx.onProgress({ phase: 'apply', done: 0, total: null });
+
         try {
             patchFiles = await invoke<string[]>('unzip_file', {
                 path: filename,
@@ -200,16 +189,13 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
             log.add('Zip byl extrahován');
             jsonLog.push('[OK] Zip byl extrahován');
         } catch (err) {
-            log.add(`Chyba při extrahování zipu - ${err}`);
-            jsonLog.push(`[ERROR] Chyba při extrahování zipu - ${err}`);
-            error = true;
+            const message = `Chyba při extrahování zipu - ${err}`;
+            fail(message, message);
         }
     }
 
     if (!error && patchFiles.length === 0) {
-        log.add('Zip neobsahuje žádné soubory');
-        jsonLog.push('[ERROR] Zip neobsahuje žádné soubory');
-        error = true;
+        fail('Zip neobsahuje žádné soubory', 'Zip neobsahuje žádné soubory');
     }
 
     let revertedToOriginal = false;
@@ -217,6 +203,13 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
     if (!error && isPatch) {
         const patchedBackups: string[] = [];
         debugPrint('[install] Patching files:', patchFiles);
+        const reportPatched = () =>
+            ctx.onProgress({
+                phase: 'apply',
+                done: patchedBackups.length,
+                total: patchFiles.length,
+            });
+        reportPatched();
 
         await Promise.all(
             patchFiles.map(async (patchFilePath) => {
@@ -227,9 +220,8 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
                 let patchName = await basename(patchFilePath);
 
                 if (!patchName.endsWith('.patch')) {
-                    log.add(`Soubor ${patchName} nekončí .patch`);
-                    jsonLog.push(`[ERROR] Soubor ${patchName} nekončí .patch`);
-                    error = true;
+                    const message = `Soubor ${patchName} nekončí .patch`;
+                    fail(message, message);
 
                     return;
                 }
@@ -238,13 +230,8 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
                 const file = patch.files.find((f) => f.patch === patchName);
 
                 if (!file) {
-                    log.add(
-                        `Soubor ${patchName} nebyl nalezen v seznamu souborů`,
-                    );
-                    jsonLog.push(
-                        `[ERROR] Soubor ${patchName} nebyl nalezen v seznamu souborů`,
-                    );
-                    error = true;
+                    const message = `Soubor ${patchName} nebyl nalezen v seznamu souborů`;
+                    fail(message, message);
 
                     return;
                 }
@@ -266,10 +253,11 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
                     log.add(`Soubor ${file.patch} byl upraven`);
                     jsonLog.push(`[OK] Soubor ${file.patch} byl upraven`);
                     patchedBackups.push(backup);
+                    reportPatched();
                 } catch (err) {
                     const message = String(err);
 
-                    log.add(
+                    fail(
                         message.startsWith(
                             'xdelta3: target window checksum mismatch: XD3_INVALID_INPUT',
                         ) ? (
@@ -281,9 +269,8 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
                         ) : (
                             `Chyba při úpravě souboru ${file.patch} - ${message}`
                         ),
+                        `xdelta3 ${message}`,
                     );
-                    jsonLog.push(`[ERROR] xdelta3 ${message}`);
-                    error = true;
                 }
             }),
         );
@@ -370,7 +357,7 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
             const err = e as InstallFilesError;
             const name = await basename(err.to);
 
-            log.add(
+            fail(
                 err.error.includes('os error 32') ? (
                     <>
                         Soubor {name} používá jiný proces -{' '}
@@ -379,7 +366,9 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
                 ) : (
                     `Chyba při kopírování souboru ${name} - ${err.error}`
                 ),
+                `Chyba při kopírování souboru ${name} - ${err.error}`,
             );
+            jsonLog.push(`[ERROR] from: ${err.from} to: ${err.to}`);
 
             if (err.rollback_failed.length) {
                 log.add(
@@ -394,12 +383,6 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
             } else {
                 log.add('Hra zůstala v původním stavu');
             }
-
-            jsonLog.push(
-                `[ERROR] Chyba při kopírování souboru ${name} - ${err.error}`,
-            );
-            jsonLog.push(`[ERROR] from: ${err.from} to: ${err.to}`);
-            error = true;
         }
     }
 
@@ -444,7 +427,7 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
 }
 
 export async function uninstallPatch(
-    ctx: Omit<InstallContext, 'gameVersion'> & {
+    ctx: Omit<InstallContext, 'gameVersion' | 'onProgress' | 'signal'> & {
         installedVersion: string | undefined;
     },
 ): Promise<boolean> {

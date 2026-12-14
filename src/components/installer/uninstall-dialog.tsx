@@ -1,8 +1,11 @@
-import { Alert, Button, Modal, Spinner } from '@heroui/react';
+import { Alert, Button, Modal } from '@heroui/react';
 import { Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { InstallLog } from '@/components/installer/install-log';
+import { DialogSuccess } from '@/components/installer/dialog-success';
+import { InstallLogDetails } from '@/components/installer/install-log';
+import { TaskProgress } from '@/components/installer/task-progress';
+import { useMarkBusy } from '@/hooks/use-busy';
 import type { GameState } from '@/hooks/use-game';
 import { uninstallPatch } from '@/lib/install';
 import { getInstalledPatch } from '@/lib/installed-patches';
@@ -21,6 +24,7 @@ export function UninstallDialog({
     const [step, setStep] = useState<Step>('confirm');
     const [log, setLog] = useState<ReactNode[]>([]);
     const { game, gameId, gamePath, folder } = state;
+    useMarkBusy(step === 'running');
 
     if (!game || !gameId) {
         return null;
@@ -79,15 +83,19 @@ export function UninstallDialog({
             <Modal.Container size="md">
                 <Modal.Dialog>
                     {!running && <Modal.CloseTrigger />}
-                    <Modal.Header>
-                        <Modal.Heading>
-                            {step === 'confirm'
-                                ? 'Odinstalovat češtinu?'
-                                : 'Odinstalace'}
-                        </Modal.Heading>
-                    </Modal.Header>
+                    {step !== 'done' && (
+                        <Modal.Header>
+                            <Modal.Heading>
+                                {step === 'confirm'
+                                    ? 'Odinstalovat češtinu?'
+                                    : step === 'running'
+                                      ? 'Odinstalace překladu'
+                                      : 'Chyba'}
+                            </Modal.Heading>
+                        </Modal.Header>
+                    )}
                     <Modal.Body className="space-y-4">
-                        {step === 'confirm' ? (
+                        {step === 'confirm' && (
                             <>
                                 <p className="text-sm text-muted">
                                     Hra se vrátí do původního stavu.
@@ -105,35 +113,53 @@ export function UninstallDialog({
                                     </Alert>
                                 )}
                             </>
-                        ) : (
-                            <>
-                                {running && (
-                                    <p className="flex items-center gap-3 text-sm">
-                                        <Spinner size="sm" />
-                                        Probíhá odinstalace
-                                    </p>
-                                )}
-                                <InstallLog lines={log} />
-                            </>
                         )}
-                    </Modal.Body>
-                    <Modal.Footer>
-                        {step === 'confirm' ? (
+                        {running && (
+                            <TaskProgress label="Probíhá odinstalace" />
+                        )}
+                        {step === 'done' && (
                             <>
-                                <Button variant="secondary" onPress={close}>
-                                    Zrušit
+                                <DialogSuccess title="Čeština je odinstalovaná" />
+                                <Button
+                                    fullWidth
+                                    size="lg"
+                                    variant="secondary"
+                                    onPress={close}
+                                >
+                                    Zavřít
                                 </Button>
-                                {folder.isBackup && (
-                                    <Button variant="danger" onPress={uninstall}>
-                                        <Trash2 className="size-4" />
-                                        Odinstalovat
-                                    </Button>
-                                )}
                             </>
-                        ) : (
-                            !running && <Button onPress={close}>Zavřít</Button>
                         )}
-                    </Modal.Footer>
+                        {step === 'error' && (
+                            <Alert status="danger">
+                                <Alert.Indicator />
+                                <Alert.Content>
+                                    <Alert.Title>
+                                        Při odinstalaci nastala chyba!
+                                    </Alert.Title>
+                                </Alert.Content>
+                            </Alert>
+                        )}
+                        {step !== 'confirm' && <InstallLogDetails lines={log} />}
+                    </Modal.Body>
+                    {step === 'confirm' && (
+                        <Modal.Footer>
+                            <Button variant="secondary" onPress={close}>
+                                Zrušit
+                            </Button>
+                            {folder.isBackup && (
+                                <Button variant="danger" onPress={uninstall}>
+                                    <Trash2 className="size-4" />
+                                    Odinstalovat
+                                </Button>
+                            )}
+                        </Modal.Footer>
+                    )}
+                    {step === 'error' && (
+                        <Modal.Footer>
+                            <Button onPress={close}>Zavřít</Button>
+                        </Modal.Footer>
+                    )}
                 </Modal.Dialog>
             </Modal.Container>
         </Modal.Backdrop>

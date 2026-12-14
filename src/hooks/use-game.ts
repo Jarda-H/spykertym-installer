@@ -8,12 +8,17 @@ import {
     detectFolderState,
     EMPTY_FOLDER_STATE,
 } from '@/lib/game-files';
+import { offlineCache } from '@/lib/offline-cache';
 import {
     getInstalledPatch,
+    getSavedPath,
+    markPatchMissing,
     removeInstalledPatch,
     saveInstalledPatch,
 } from '@/lib/installed-patches';
 import { findSteamGamePath, loadSteamHeroUrl } from '@/lib/steam';
+
+const PATH_TYPING_DELAY = 400;
 
 export type GameState = ReturnType<typeof useGame>;
 
@@ -23,6 +28,9 @@ export function useGame(
 ) {
     const [game, setGame] = useState<Game | null>(null);
     const [notFound, setNotFound] = useState(false);
+    const [loadFailed, setLoadFailed] = useState(false);
+    const [needsReload, setNeedsReload] = useState(false);
+    const [attempt, setAttempt] = useState(0);
     const [loading, setLoading] = useState(false);
     const [loadingText, setLoadingText] = useState('');
     const [heroUrl, setHeroUrl] = useState<string | null>(null);
@@ -31,6 +39,7 @@ export function useGame(
     const [pathLoading, setPathLoading] = useState(false);
     // Only the latest load / folder check may set the state.
     const run = useRef(0);
+    const checkedPath = useRef<string | null>(null);
 
     const applyFolderState = (id: string, g: Game, path: string, state: FolderState) => {
         setFolder(state);
@@ -41,6 +50,7 @@ export function useGame(
                 version: g.patches[state.installedPatch].version,
                 path,
             });
+            offlineCache.saveGame(id, g);
         }
     };
 
@@ -51,27 +61,53 @@ export function useGame(
 
         const current = ++run.current;
         const isCurrent = () => current === run.current;
+        let sameGame = true;
 
         setLoading(true);
         setLoadingText('Získávání dat o hře');
         setNotFound(false);
+        setLoadFailed(false);
         setHeroUrl(null);
         setGamePath('');
         setFolder(EMPTY_FOLDER_STATE);
         setPathLoading(false);
+        checkedPath.current = null;
 
         (async () => {
             let data: Game | undefined;
 
             try {
-                data = (await api.game(gameId)).game;
-            } catch (e) {
+                data = await api.game(gameId);
+
                 if (isCurrent()) {
-                    setLoading(false);
-                    onError(e instanceof ApiError ? STRINGS.server_error : String(e));
+                    setNeedsReload(false);
+                }
+            } catch (e) {
+                if (!isCurrent()) {
+                    return;
                 }
 
-                return;
+                const offline = !navigator.onLine;
+                setNeedsReload(offline);
+                data = offline
+                    ? (offlineCache.game(gameId) ?? undefined)
+                    : undefined;
+
+                if (!data) {
+                    setGame(null);
+                    setLoadFailed(true);
+                    setLoading(false);
+
+                    if (!offline) {
+                        onError(
+                            e instanceof ApiError
+                                ? STRINGS.server_error
+                                : String(e),
+                        );
+                    }
+
+                    return;
+                }
             }
 
             if (!isCurrent()) {
@@ -92,11 +128,12 @@ export function useGame(
                 setHeroUrl(serverUrl(data.banner_url));
             } else {
                 loadSteamHeroUrl(data.steam).then(
-                    (url) => isCurrent() && setHeroUrl(url),
+                    (url) => sameGame && setHeroUrl(url),
                 );
             }
 
-            let path = getInstalledPatch(gameId)?.path ?? '';
+            const savedPath = getSavedPath(gameId);
+            let path = savedPath ?? '';
 
             if (!path && data.patches.length) {
                 path =
@@ -111,24 +148,37 @@ export function useGame(
             }
 
             setGamePath(path);
+            setLoading(false);
 
-            if (path) {
-                const state = await detectFolderState(data, path, 0, (text) =>
-                    isCurrent() && setLoadingText(text),
-                );
-
-                if (!isCurrent()) {
-                    return;
-                }
-
-                applyFolderState(gameId, data, path, state);
+            if (!savedPath) {
+                return;
             }
 
-            setLoading(false);
-        })();
-    }, [gameId]);
+            setPathLoading(true);
+            const state = await detectFolderState(data, savedPath, 0);
 
-    const changePath = async (path: string) => {
+            if (!isCurrent()) {
+                return;
+            }
+
+            checkedPath.current = savedPath;
+            applyFolderState(gameId, data, savedPath, state);
+            setPathLoading(false);
+
+            if (state.gameVersion !== 'patched') {
+                markPatchMissing(gameId);
+            }
+        })();
+
+        return () => {
+            sameGame = false;
+        };
+    }, [gameId, attempt]);
+
+    const changePath = async (
+        path: string,
+        { delay = 0, selectNewest = false } = {},
+    ) => {
         if (!game || !gameId) {
             return;
         }
@@ -136,12 +186,41 @@ export function useGame(
         const current = ++run.current;
         setGamePath(path);
         setPathLoading(true);
+        setLoadingText('');
+
+        if (delay) {
+            await new Promise((resolve) => setTimeout(resolve, delay));
+
+            if (current !== run.current) {
+                return;
+            }
+        }
+
         debugPrint(`[path] ${path}`);
-        const state = await detectFolderState(game, path, folder.patchOffset);
+        const state = await detectFolderState(
+            game,
+            path,
+            folder.patchOffset,
+            (text) => current === run.current && setLoadingText(text),
+        );
 
         if (current === run.current) {
-            applyFolderState(gameId, game, path, state);
+            checkedPath.current = path;
+            applyFolderState(
+                gameId,
+                game,
+                path,
+                selectNewest && state.gameVersion === 'patched'
+                    ? { ...state, patchOffset: state.usablePatches[0] }
+                    : state,
+            );
             setPathLoading(false);
+        }
+    };
+
+    const checkFolder = () => {
+        if (gamePath && !pathLoading && checkedPath.current !== gamePath) {
+            changePath(gamePath, { selectNewest: true });
         }
     };
 
@@ -166,6 +245,7 @@ export function useGame(
             version: game.patches[folder.patchOffset].version,
             path: gamePath,
         });
+        offlineCache.saveGame(gameId, game);
     };
 
     const markUninstalled = () => {
@@ -181,6 +261,7 @@ export function useGame(
             installedPatch: -1,
         }));
         removeInstalledPatch(gameId);
+        offlineCache.removeGame(gameId);
     };
 
     const { gameVersion, installedPatch, usablePatches } = folder;
@@ -191,6 +272,8 @@ export function useGame(
         gameId,
         game,
         notFound,
+        loadFailed,
+        needsReload,
         loading,
         loadingText,
         heroUrl,
@@ -202,7 +285,10 @@ export function useGame(
         isUpdateAvailable:
             gameVersion === 'patched' &&
             patches[usablePatches[0]]?.version !== installedVersion,
+        reload: () => setAttempt((n) => n + 1),
+        checkFolder,
         changePath,
+        typePath: (path: string) => changePath(path, { delay: PATH_TYPING_DELAY }),
         selectPatch,
         markInstalled,
         markUninstalled,
