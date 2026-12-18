@@ -12,12 +12,14 @@ import {
 import { ListFilter, WifiOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
+import { EarlyAccessChip } from '@/components/installer/early-access-chip';
 import { useShowMessage } from '@/components/installer/message-dialog';
+import { useAuthVersion } from '@/hooks/use-auth';
 import { useInstalledStatuses } from '@/hooks/use-installed-patches';
 import type { InstalledStatus } from '@/hooks/use-installed-patches';
 import { useOnline } from '@/hooks/use-online';
 import type { GameListItem } from '@/lib/api';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, isEarlyAccess } from '@/lib/api';
 import { offlineCache } from '@/lib/offline-cache';
 import { STRINGS } from '@/lib/config';
 import { steamCapsuleUrl } from '@/lib/steam';
@@ -49,6 +51,7 @@ function GameItem({
     status: InstalledStatus | undefined;
 }) {
     const isComplete = game.hotovo === 100;
+    const early = isEarlyAccess(game);
 
     return (
         <ListBox.Item
@@ -64,7 +67,7 @@ function GameItem({
             />
             <div className="min-w-0 space-y-1">
                 <p className="truncate font-medium">{game.hra}</p>
-                {(status || !isComplete) && (
+                {(status || early || !isComplete) && (
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
                         {status && (
                             <Chip
@@ -79,6 +82,7 @@ function GameItem({
                                     : 'Nainstalováno'}
                             </Chip>
                         )}
+                        {early && <EarlyAccessChip />}
                         {!isComplete && `Přeloženo ${game.hotovo} %`}
                     </div>
                 )}
@@ -109,10 +113,11 @@ export function GameList({
 
     const online = useOnline();
     const statuses = useInstalledStatuses();
-    const loaded = useRef(false);
+    const authVersion = useAuthVersion();
+    const loaded = useRef<number | null>(null);
 
     useEffect(() => {
-        if (loaded.current) {
+        if (loaded.current === authVersion) {
             return;
         }
 
@@ -131,7 +136,7 @@ export function GameList({
                 const sorted = [...data.games].sort((a, b) =>
                     a.hra.localeCompare(b.hra),
                 );
-                loaded.current = true;
+                loaded.current = authVersion;
                 setGames(sorted);
                 offlineCache.saveGames(sorted);
             })
@@ -145,7 +150,7 @@ export function GameList({
                     body: `Nastala chyba při načítání dat. ${e instanceof ApiError ? STRINGS.server_error : e}`,
                 });
             });
-    }, [online, showMessage]);
+    }, [online, showMessage, authVersion]);
 
     useEffect(() => {
         if (selectedId) {
@@ -192,7 +197,9 @@ export function GameList({
     const mine = shown
         .filter((game) => statuses.has(String(game.id)))
         .sort((a, b) => Number(isOutdated(b)) - Number(isOutdated(a)));
-    const others = shown.filter((game) => !statuses.has(String(game.id)));
+    const notMine = shown.filter((game) => !statuses.has(String(game.id)));
+    const early = notMine.filter(isEarlyAccess);
+    const others = notMine.filter((game) => !isEarlyAccess(game));
     const updates = mine.filter(isOutdated).length;
 
     return (
@@ -309,9 +316,23 @@ export function GameList({
                                 ))}
                             </ListBox.Section>
                         )}
+                        {early.length > 0 && (
+                            <ListBox.Section>
+                                <Header>Předběžný přístup</Header>
+                                {early.map((game) => (
+                                    <GameItem
+                                        key={String(game.id)}
+                                        game={game}
+                                        status={undefined}
+                                    />
+                                ))}
+                            </ListBox.Section>
+                        )}
                         {others.length > 0 && (
                             <ListBox.Section aria-label="Ostatní hry">
-                                {mine.length > 0 && <Header>Ostatní hry</Header>}
+                                {(mine.length > 0 || early.length > 0) && (
+                                    <Header>Ostatní hry</Header>
+                                )}
                                 {others.map((game) => (
                                     <GameItem
                                         key={String(game.id)}

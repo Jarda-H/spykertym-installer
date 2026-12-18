@@ -1,4 +1,4 @@
-import { Dropdown, Header, Label, Separator } from '@heroui/react';
+import { Avatar, Dropdown, Header, Label, Separator } from '@heroui/react';
 import { getVersion } from '@tauri-apps/api/app';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { message } from '@tauri-apps/plugin-dialog';
@@ -9,6 +9,7 @@ import {
     CircleArrowDown,
     ExternalLink,
     History,
+    LogOut,
     MessageSquareWarning,
     Minus,
     Monitor,
@@ -17,6 +18,8 @@ import {
     Settings,
     Square,
     Sun,
+    User,
+    UserRound,
     X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -24,14 +27,17 @@ import type { ReactNode } from 'react';
 import { SiGithub } from 'react-icons/si';
 import logo from '@/assets/logo.png';
 import { AppUpdateDialog } from '@/components/installer/app-update-dialog';
+import { LoginDialog } from '@/components/installer/login-dialog';
 import { useShowMessage } from '@/components/installer/message-dialog';
+import { login, logout, useAuth } from '@/hooks/use-auth';
 import { useBusy } from '@/hooks/use-busy';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, serverUrl } from '@/lib/api';
 import {
     API_ENDPOINT,
     API_MODE_KEY,
     CONTACT_URL,
     IS_PROD,
+    PROFILE_URL,
 } from '@/lib/config';
 import { formatDateTime } from '@/lib/format';
 import { getInstalledPatches } from '@/lib/installed-patches';
@@ -42,6 +48,11 @@ import { cn } from '@/lib/utils';
 const appWindow = getCurrentWebviewWindow();
 
 const UPDATE_PROMPTED_KEY = 'update-prompted';
+
+type Menu = 'settings' | 'user';
+
+const TRIGGER_CLASS =
+    'inline-flex h-full w-11 items-center justify-center text-foreground/80 transition-colors hover:bg-default hover:text-foreground';
 
 function versionChannel(): string | null {
     if (API_ENDPOINT.startsWith('https://beta')) {
@@ -146,7 +157,8 @@ export function Titlebar({
     );
     const [updateOpen, setUpdateOpen] = useState(false);
     const busy = useBusy();
-    const [menuOpen, setMenuOpen] = useState(false);
+    const [openMenu, setOpenMenu] = useState<Menu | null>(null);
+    const auth = useAuth();
     const [theme, setThemeState] = useState<Theme>(getTheme);
     const usingProdApi = localStorage.getItem(API_MODE_KEY) === 'prod';
     const channel = versionChannel();
@@ -234,7 +246,7 @@ export function Titlebar({
                 outdated.push({
                     id,
                     gameId: id,
-                    text: `${latest.name || id} - máte verzi ${patch.version}, aktuální je ${latest.version}`,
+                    text: `${latest.name || id} - máte verzi ${patch.version}, aktuální je ${latest.version}${latest.public === false ? ' (předběžný přístup)' : ''}`,
                 });
             }
         }
@@ -267,6 +279,20 @@ export function Titlebar({
         });
     };
 
+    const startLogin = async () => {
+        const error = await login();
+
+        if (error) {
+            showMessage({ title: 'Přihlášení se nezdařilo', body: <p>{error}</p> });
+        }
+    };
+
+    const menuProps = (menu: Menu) => ({
+        isOpen: openMenu === menu,
+        onOpenChange: (open: boolean) =>
+            setOpenMenu((current) => (open ? menu : current === menu ? null : current)),
+    });
+
     const toggleApi = (prod: boolean) => {
         localStorage.setItem(API_MODE_KEY, prod ? 'prod' : 'beta');
         location.reload();
@@ -279,7 +305,7 @@ export function Titlebar({
             <div
                 data-tauri-drag-region
                 data-react-aria-top-layer
-                onPointerDown={() => setMenuOpen(false)}
+                onPointerDown={() => setOpenMenu(null)}
                 className="flex h-full flex-1 items-center gap-3 pl-3"
             >
                 <img src={logo} alt="" className="pointer-events-none size-5" />
@@ -307,11 +333,15 @@ export function Titlebar({
                         return;
                     }
 
-                    if (target.closest('[data-slot="dropdown-trigger"]')) {
+                    const menu = target
+                        .closest('[data-slot="dropdown-trigger"]')
+                        ?.getAttribute('data-menu') as Menu | null | undefined;
+
+                    if (menu) {
                         e.stopPropagation();
-                        setMenuOpen((open) => !open);
+                        setOpenMenu((open) => (open === menu ? null : menu));
                     } else {
-                        setMenuOpen(false);
+                        setOpenMenu(null);
                     }
                 }}
                 className="flex h-full items-center"
@@ -326,10 +356,68 @@ export function Titlebar({
                         <CircleArrowDown className="size-5" />
                     </TitlebarButton>
                 )}
-                <Dropdown isOpen={menuOpen} onOpenChange={setMenuOpen}>
+                {auth.user ? (
+                    <Dropdown {...menuProps('user')}>
+                        <Dropdown.Trigger
+                            aria-label={`Účet ${auth.user.name}`}
+                            data-menu="user"
+                            className={TRIGGER_CLASS}
+                        >
+                            <Avatar size="sm" className="size-6">
+                                {auth.user.avatar && (
+                                    <Avatar.Image
+                                        src={serverUrl(auth.user.avatar)}
+                                        alt=""
+                                    />
+                                )}
+                                <Avatar.Fallback>
+                                    <UserRound className="size-3.5" />
+                                </Avatar.Fallback>
+                            </Avatar>
+                        </Dropdown.Trigger>
+                        <Dropdown.Popover placement="bottom end" className="min-w-56">
+                            <Dropdown.Menu
+                                aria-label="Účet"
+                                onAction={(key) => {
+                                    if (key === 'profile') {
+                                        openUrl(PROFILE_URL);
+                                    } else if (key === 'logout') {
+                                        logout();
+                                    }
+                                }}
+                            >
+                                <Dropdown.Section>
+                                    <Header>{auth.user.name}</Header>
+                                    <Dropdown.Item id="profile" textValue="Můj profil">
+                                        <User className="size-4 text-muted" />
+                                        <Label>Můj profil</Label>
+                                    </Dropdown.Item>
+                                    <Dropdown.Item
+                                        id="logout"
+                                        textValue="Odhlásit se"
+                                        variant="danger"
+                                    >
+                                        <LogOut className="size-4" />
+                                        <Label>Odhlásit se</Label>
+                                    </Dropdown.Item>
+                                </Dropdown.Section>
+                            </Dropdown.Menu>
+                        </Dropdown.Popover>
+                    </Dropdown>
+                ) : (
+                    <TitlebarButton
+                        label="Přihlásit se"
+                        isDisabled={auth.pending}
+                        onPress={startLogin}
+                    >
+                        <UserRound className="size-4" />
+                    </TitlebarButton>
+                )}
+                <Dropdown {...menuProps('settings')}>
                     <Dropdown.Trigger
                         aria-label="Nastavení"
-                        className="inline-flex h-full w-11 items-center justify-center text-foreground/80 transition-colors hover:bg-default hover:text-foreground"
+                        data-menu="settings"
+                        className={TRIGGER_CLASS}
                     >
                         <Settings className="size-4" />
                     </Dropdown.Trigger>
@@ -412,7 +500,7 @@ export function Titlebar({
             </div>
             <div
                 data-react-aria-top-layer
-                onPointerDown={() => setMenuOpen(false)}
+                onPointerDown={() => setOpenMenu(null)}
                 className="flex h-full items-center"
             >
                 <TitlebarButton label="Minimalizovat" onPress={() => appWindow.minimize()}>
@@ -432,6 +520,7 @@ export function Titlebar({
                     <X className="size-4" />
                 </TitlebarButton>
             </div>
+            <LoginDialog isOpen={auth.pending} />
             {update && (
                 <AppUpdateDialog
                     version={version}

@@ -29,6 +29,7 @@ import {
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { DialogSuccess } from '@/components/installer/dialog-success';
+import { EarlyAccessChip } from '@/components/installer/early-access-chip';
 import { InstallLogDetails, nodeText } from '@/components/installer/install-log';
 import { InstallProgress } from '@/components/installer/install-progress';
 import type { Message } from '@/components/installer/message-dialog';
@@ -410,6 +411,7 @@ export function InstallDialog({
                                                             </span>
                                                             <span className="flex flex-wrap items-center gap-2 text-xs text-muted">
                                                                 {formatDateTime(p.release)}
+                                                                {p.public === false && <EarlyAccessChip />}
                                                                 {gamePath && !pathLoading && !usablePatches.includes(index) && (
                                                                     <Chip size="sm" color="warning">
                                                                         Není pro vaši verzi hry

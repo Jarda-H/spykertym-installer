@@ -1,4 +1,46 @@
+import { invoke } from '@tauri-apps/api/core';
 import { API_ENDPOINT } from '@/lib/config';
+
+let authToken: Promise<string | null> = invoke<string | null>('token_get', {
+    key: API_ENDPOINT,
+}).catch(() => null);
+
+export function getAuthToken(): Promise<string | null> {
+    return authToken;
+}
+
+let tokenVersion = 0;
+const tokenListeners = new Set<() => void>();
+
+export function setAuthToken(token: string | null) {
+    const previous = authToken;
+    authToken = Promise.resolve(token);
+
+    previous.then((old) => {
+        if (old !== token) {
+            tokenVersion++;
+            tokenListeners.forEach((listener) => listener());
+        }
+    });
+}
+
+export function subscribeAuthToken(listener: () => void) {
+    tokenListeners.add(listener);
+
+    return () => {
+        tokenListeners.delete(listener);
+    };
+}
+
+export function getAuthTokenVersion() {
+    return tokenVersion;
+}
+
+async function authHeaders(): Promise<Record<string, string>> {
+    const token = await authToken;
+
+    return token ? { Authorization: `Bearer ${token}` } : {};
+}
 
 export type PatchFile = {
     path: string;
@@ -16,6 +58,7 @@ export type Patch = {
     zip_url: string;
     unzip_path?: string;
     files: PatchFile[];
+    public?: boolean;
 };
 
 export type ProgressItem = { nazev: string; procenta: number; info?: string };
@@ -31,6 +74,7 @@ export type Game = {
     pegi: number | string;
     pegi_info?: string;
     banner_url?: string;
+    published?: boolean;
 };
 
 export type GameListItem = {
@@ -39,6 +83,8 @@ export type GameListItem = {
     icon: string;
     hotovo: number;
     patch: boolean;
+    patch_public?: boolean;
+    published?: boolean;
 };
 
 export type LatestVersions = {
@@ -47,8 +93,13 @@ export type LatestVersions = {
         name?: string;
         version: string;
         release: string;
+        public?: boolean;
     }[];
 };
+
+export function isEarlyAccess(game: GameListItem): boolean {
+    return (game.patch && game.patch_public === false) || game.published === false;
+}
 
 export type AppVersion = {
     version: string;
@@ -61,7 +112,10 @@ type ErrorResponse = { error?: boolean; message?: string; response?: string };
 export class ApiError extends Error {}
 
 async function get<T>(path: string): Promise<T> {
-    const data = (await (await fetch(API_ENDPOINT + path)).json()) as T &
+    const response = await fetch(API_ENDPOINT + path, {
+        headers: await authHeaders(),
+    });
+    const data = (await response.json()) as T &
         ErrorResponse;
 
     if (data.error) {
@@ -101,7 +155,7 @@ export async function sendInstallLog(
 ): Promise<void> {
     const response = await fetch(API_ENDPOINT + endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
         body: JSON.stringify(body),
     });
 

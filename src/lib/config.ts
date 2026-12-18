@@ -13,6 +13,7 @@ export const API_ENDPOINT =
 export const RELEASES_URL =
     'https://github.com/Jarda-H/spykertym-installer/releases';
 export const CONTACT_URL = 'https://spykertym.cz/kontakt';
+export const PROFILE_URL = 'https://spykertym.cz/profil';
 
 export const STRINGS = {
     server_error: 'Chyba na straně serveru, zkuste to prosím později.',

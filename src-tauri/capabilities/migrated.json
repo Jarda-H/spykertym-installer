@@ -13,6 +13,10 @@
     "core:window:allow-minimize",
     "core:window:allow-start-dragging",
     "core:window:allow-toggle-maximize",
+    "core:window:allow-set-focus",
+    "core:window:allow-unminimize",
+    "oauth:allow-start",
+    "oauth:allow-cancel",
     "shell:allow-open",
     "dialog:allow-open",
     "dialog:allow-message",
@@ -25,6 +29,9 @@
           "url": "https://*"
         },
         {
+          "url": "http://localhost:*"
+        },
+        {
           "url": "steam://*"
         },
         {
@@ -32,6 +39,7 @@
         }
       ]
     },
-    "os:default"
+    "os:default",
+    "os:allow-hostname"
   ]
 }

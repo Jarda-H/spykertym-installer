@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { SiSteam } from 'react-icons/si';
+import { EarlyAccessChip } from '@/components/installer/early-access-chip';
 import { InstallDialog } from '@/components/installer/install-dialog';
 import { useShowMessage } from '@/components/installer/message-dialog';
 import { UninstallDialog } from '@/components/installer/uninstall-dialog';
@@ -21,6 +22,7 @@ import { PEGI_ICONS } from '@/components/pegi-icons';
 import { SectionTitle } from '@/components/site/page-header';
 import { ProgressRing } from '@/components/site/progress-ring';
 import { RichText } from '@/components/site/rich-text';
+import { useAuthVersion } from '@/hooks/use-auth';
 import { useGame } from '@/hooks/use-game';
 import { useOnline } from '@/hooks/use-online';
 import { STRINGS } from '@/lib/config';
@@ -40,6 +42,16 @@ export function GameView({ gameId }: { gameId: string | null }) {
     const online = useOnline();
     const { game, folder, loading, needsReload, reload } = state;
     const dialogOpen = installOpen || uninstallOpen;
+    const authVersion = useAuthVersion();
+    const [loadedAuthVersion, setLoadedAuthVersion] = useState(authVersion);
+
+    // refetch on login/logout
+    useEffect(() => {
+        if (authVersion !== loadedAuthVersion && !dialogOpen) {
+            setLoadedAuthVersion(authVersion);
+            reload();
+        }
+    }, [authVersion, loadedAuthVersion, dialogOpen]);
 
     useEffect(() => {
         if (online && needsReload && !dialogOpen) {
@@ -149,7 +161,11 @@ export function GameView({ gameId }: { gameId: string | null }) {
                             <div className="absolute inset-0 -z-10 bg-[linear-gradient(135deg,var(--color-brand-blue),var(--color-brand-red))]" />
                         )}
                         <div className="absolute inset-0 -z-10 bg-linear-to-t from-background via-black/40 to-black/10" />
-                        <div className="flex h-full items-end px-8 pb-6">
+                        <div className="flex h-full flex-col items-start justify-end gap-2 px-8 pb-6">
+                            {(game.published === false ||
+                                patches[0]?.public === false) && (
+                                <EarlyAccessChip className="shadow-lg" />
+                            )}
                             <h1 className="text-3xl font-bold tracking-tight text-white drop-shadow-lg sm:text-4xl">
                                 {game.hra}
                             </h1>
@@ -228,7 +244,9 @@ export function GameView({ gameId }: { gameId: string | null }) {
                                     {state.isUpdateAvailable && newest ? (
                                         <>
                                             <Alert.Title>
-                                                Byla vydána nová verze češtiny {newest.version}
+                                                {newest.public === false
+                                                    ? `Je dostupná předběžná verze češtiny ${newest.version}`
+                                                    : `Byla vydána nová verze češtiny ${newest.version}`}
                                             </Alert.Title>
                                             <Alert.Description>
                                                 Vydána {formatDateTime(newest.release)}. Vy máte

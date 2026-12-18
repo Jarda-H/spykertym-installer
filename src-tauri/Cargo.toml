@@ -1,7 +1,7 @@
 [package]
 name = "spykertym-installer"
 description = "Instalátor Spyker Týmu"
-version = "2.1.0"
+version = "2.1.1"
 authors = ["Spyker Tým"]
 edition = "2021"
 
@@ -27,6 +27,8 @@ futures = "0.3.31"
 tauri-plugin-opener = "2"
 tauri-plugin-os = "2"
 tokio = { version = "1", features = ["process", "time", "rt-multi-thread"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+tauri-plugin-oauth = "2"
 [target.'cfg(windows)'.dependencies]
 winreg = "^0.56"
 winapi = { version = "^0.3", features = ["winver"] }
@@ -35,3 +37,8 @@ winapi = { version = "^0.3", features = ["winver"] }
 custom-protocol = ["tauri/custom-protocol"]
 # enable devtools in dev builds
 dev = ["tauri/devtools"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

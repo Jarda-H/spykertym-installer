@@ -14,6 +14,8 @@ use std::time::{Duration, SystemTime};
 use tauri::Emitter;
 use tokio::time::sleep;
 
+mod auth;
+
 #[cfg(not(windows))]
 use std::env;
 #[cfg(not(windows))]
@@ -1171,6 +1173,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_oauth::init())
         .invoke_handler(tauri::generate_handler![
             steam_is_installed,
             get_steam_vdf,
@@ -1189,7 +1192,10 @@ fn main() {
             delete_file,
             check_files,
             update_the_app,
-            check_xdelta
+            check_xdelta,
+            auth::token_get,
+            auth::token_set,
+            auth::token_delete
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
