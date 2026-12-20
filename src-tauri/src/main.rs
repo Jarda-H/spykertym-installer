@@ -70,6 +70,27 @@ fn ensure_in_temp(path: &str) -> Result<(), String> {
     ensure_within(&std::env::temp_dir(), path).map_err(|e| e.to_string())
 }
 
+#[cfg(windows)]
+fn steam_install_path() -> Option<String> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
+
+    // 64-bit Windows, 32-bit Windows, then the per-user key Steam itself keeps
+    [
+        (HKEY_LOCAL_MACHINE, "SOFTWARE\\Wow6432Node\\Valve\\Steam", "InstallPath"),
+        (HKEY_LOCAL_MACHINE, "SOFTWARE\\Valve\\Steam", "InstallPath"),
+        (HKEY_CURRENT_USER, "SOFTWARE\\Valve\\Steam", "SteamPath"),
+    ]
+    .into_iter()
+    .find_map(|(root, path, name)| {
+        RegKey::predef(root)
+            .open_subkey(path)
+            .and_then(|key| key.get_value::<String, _>(name))
+            .ok()
+            .filter(|value| !value.is_empty())
+    })
+}
+
 #[tauri::command]
 async fn steam_is_installed() -> Result<String, String> {
     #[cfg(not(windows))]
@@ -89,21 +110,7 @@ async fn steam_is_installed() -> Result<String, String> {
     }
     #[cfg(windows)]
     {
-        let mut key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
-        let mut subkey = key
-            .open_subkey("SOFTWARE\\Wow6432Node\\Valve\\Steam")
-            .unwrap();
-        let mut value: String = subkey.get_value("InstallPath").unwrap();
-        if value.is_empty() {
-            //try 32 bit
-            key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
-            subkey = key.open_subkey("SOFTWARE\\Valve\\Steam").unwrap();
-            value = subkey.get_value("InstallPath").unwrap();
-        }
-        if value.is_empty() {
-            return Err("Steam not found".into());
-        }
-        Ok(value.into())
+        steam_install_path().ok_or_else(|| "Steam not found".into())
     }
 }
 
@@ -133,31 +140,13 @@ async fn get_steam_vdf() -> Result<String, String> {
     }
     #[cfg(windows)]
     {
-        let mut key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
-        let mut subkey = key
-            .open_subkey("SOFTWARE\\Wow6432Node\\Valve\\Steam")
-            .unwrap();
-        let mut value: String = subkey.get_value("InstallPath").unwrap();
-        if value.is_empty() {
-            //try 32 bit
-            key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
-            subkey = key.open_subkey("SOFTWARE\\Valve\\Steam").unwrap();
-            value = subkey.get_value("InstallPath").unwrap();
-        }
-        if value.is_empty() {
-            return Err("Steam not found".into());
-        }
-        // get steam library - steam path + steamapps/libraryfolders.vdf
-        let mut steam_library = value.clone();
-        steam_library.push_str("\\steamapps\\libraryfolders.vdf");
+        let value = steam_install_path().ok_or("Steam not found")?;
+        let steam_library = std::path::PathBuf::from(value)
+            .join("steamapps")
+            .join("libraryfolders.vdf");
 
-        // read libraryfolders.vdf
-        let file = std::fs::read_to_string(steam_library);
-        if file.is_err() {
-            return Err("Failed to read libraryfolders.vdf".into());
-        }
-        let file = file.unwrap();
-        Ok(file)
+        std::fs::read_to_string(steam_library)
+            .map_err(|e| format!("Failed to read libraryfolders.vdf: {}", e))
     }
 }
 
@@ -1058,20 +1047,48 @@ fn is_binary_for_this_os(path: &std::path::Path) -> Result<bool, String> {
     Ok(header[..read].starts_with(MAGIC))
 }
 
-#[cfg(not(windows))]
+fn with_exe_suffix(exe: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+    let mut path = exe.as_os_str().to_owned();
+    path.push(suffix);
+    std::path::PathBuf::from(path)
+}
+
+// Windows won't delete or overwrite a running exe, but it will rename one, so the
+// running exe is moved aside to .old and the new one takes its place. The .old file
+// is deleted by the new version once this process has exited.
 fn replace_exe_and_restart(new_exe: &std::path::Path, exe: &std::path::Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     use std::process::Stdio;
 
-    let mut staged = exe.as_os_str().to_owned();
-    staged.push(".new");
-    let staged = std::path::PathBuf::from(staged);
-
+    // the download is in the temp dir, which can be on another drive, so stage the
+    // new exe next to the old one first: the swap is then just two renames
+    let staged = with_exe_suffix(exe, ".new");
     std::fs::copy(new_exe, &staged)
         .map_err(|e| format!("Nepodařilo se zapsat novou verzi: {}", e))?;
-    let replaced = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
-        .and_then(|_| std::fs::rename(&staged, exe));
-    if let Err(e) = replaced {
+
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        if let Err(e) = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(format!("Nepodařilo se nahradit aplikaci: {}", e));
+        }
+    }
+
+    #[cfg(windows)]
+    let old = with_exe_suffix(exe, ".old");
+    #[cfg(windows)]
+    {
+        let _ = std::fs::remove_file(&old);
+        if let Err(e) = retry_if_locked(|| std::fs::rename(exe, &old)) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(format!("Nepodařilo se nahradit aplikaci: {}", e));
+        }
+    }
+
+    if let Err(e) = retry_if_locked(|| std::fs::rename(&staged, exe)) {
+        #[cfg(windows)]
+        let _ = std::fs::rename(&old, exe);
         let _ = std::fs::remove_file(&staged);
         return Err(format!("Nepodařilo se nahradit aplikaci: {}", e));
     }
@@ -1091,6 +1108,26 @@ fn replace_exe_and_restart(new_exe: &std::path::Path, exe: &std::path::Path) -> 
     Ok(())
 }
 
+// Removes the exe left behind by an update, waiting for the old process to exit.
+#[cfg(windows)]
+fn remove_old_exe() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let old = with_exe_suffix(&exe, ".old");
+    if !old.exists() {
+        return;
+    }
+    thread::spawn(move || {
+        for _ in 0..20 {
+            if std::fs::remove_file(&old).is_ok() || !old.exists() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
 #[tauri::command]
 async fn update_the_app(url: String, window: tauri::Window) -> Result<String, String> {
     let current_exe_path = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -1108,46 +1145,14 @@ async fn update_the_app(url: String, window: tauri::Window) -> Result<String, St
         }
     }
 
-    let temp_dir = std::env::temp_dir();
-    let temp_file_path = temp_dir.join(&current_exe_name);
+    let temp_file_path = std::env::temp_dir().join(&current_exe_name);
 
     if !is_binary_for_this_os(&temp_file_path)? {
         let _ = std::fs::remove_file(&temp_file_path);
         return Err("Stažený soubor není určen pro tento systém.".into());
     }
 
-    #[cfg(not(windows))]
     replace_exe_and_restart(&temp_file_path, &current_exe_path)?;
-
-    // spawn .bat
-    #[cfg(target_os = "windows")]
-    {
-        let bat_file_path = temp_dir.join("updater.bat");
-
-        let bat_content = format!(
-            "@echo off\n\
-            timeout /t 2 /nobreak > NUL\n\
-            move /y \"{}\" \"{}\"\n\
-            start \"\" \"{}\"\n\
-            del \"%~f0\"",
-            temp_file_path.display(),
-            current_exe_path.display(),
-            current_exe_path.display()
-        );
-
-        std::fs::write(&bat_file_path, bat_content)
-            .map_err(|e| format!("Failed to write updater.bat: {}", e))?;
-
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-        std::process::Command::new("cmd")
-            .arg("/C")
-            .arg(&bat_file_path)
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("Failed to spawn updater: {}", e))?;
-    }
     std::process::exit(0);
 }
 
@@ -1168,6 +1173,9 @@ fn check_xdelta() -> bool {
 }
 
 fn main() {
+    #[cfg(windows)]
+    remove_old_exe();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_opener::init())

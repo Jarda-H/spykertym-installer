@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { hostname } from '@tauri-apps/plugin-os';
 import { useEffect, useSyncExternalStore } from 'react';
 import {
+    clientHeaders,
     getAuthToken,
     getAuthTokenVersion,
     setAuthToken,
@@ -57,11 +58,16 @@ function subscribe(listener: () => void) {
     };
 }
 
-function authFetch(path: string, token: string | null, init: RequestInit = {}) {
+async function authFetch(
+    path: string,
+    token: string | null,
+    init: RequestInit = {},
+) {
     return fetch(API_ENDPOINT + path, {
         ...init,
         headers: {
             Accept: 'application/json',
+            ...(await clientHeaders()),
             ...(init.body ? { 'Content-Type': 'application/json' } : {}),
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
             ...init.headers,

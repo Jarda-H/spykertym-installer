@@ -1,3 +1,4 @@
+import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { API_ENDPOINT } from '@/lib/config';
 
@@ -36,10 +37,21 @@ export function getAuthTokenVersion() {
     return tokenVersion;
 }
 
+const appVersion: Promise<string | null> = getVersion().catch(() => null);
+
+export async function clientHeaders(): Promise<Record<string, string>> {
+    const version = await appVersion;
+
+    return version ? { 'X-App-Version': version } : {};
+}
+
 async function authHeaders(): Promise<Record<string, string>> {
     const token = await authToken;
 
-    return token ? { Authorization: `Bearer ${token}` } : {};
+    return {
+        ...(await clientHeaders()),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
 }
 
 export type PatchFile = {
