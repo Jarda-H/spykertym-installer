@@ -1,11 +1,12 @@
-import { Alert, Button, Card, EmptyState, Spinner } from '@heroui/react';
-import { invoke } from '@tauri-apps/api/core';
+import { Alert, Button, Card, Dropdown, EmptyState, Label, Spinner } from '@heroui/react';
 import { join } from '@tauri-apps/api/path';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { platform } from '@tauri-apps/plugin-os';
 import {
     Ban,
+    Bug,
     Download,
+    Ellipsis,
     Play,
     RefreshCw,
     ShoppingCart,
@@ -25,7 +26,7 @@ import { RichText } from '@/components/site/rich-text';
 import { useAuthVersion } from '@/hooks/use-auth';
 import { useGame } from '@/hooks/use-game';
 import { useOnline } from '@/hooks/use-online';
-import { STRINGS } from '@/lib/config';
+import { REPORT_URL, STRINGS } from '@/lib/config';
 import { formatDateTime } from '@/lib/format';
 import { isSafeRelativePath, normalizePath } from '@/lib/game-files';
 import { isSteamLink, openStoreLink, steamAppId } from '@/lib/steam';
@@ -82,6 +83,9 @@ export function GameView({ gameId }: { gameId: string | null }) {
     const installed = patches[folder.installedPatch];
     const newest = patches[folder.usablePatches[0]];
     const isPatched = folder.gameVersion === 'patched';
+    const checking = state.pathLoading && !installOpen;
+    const playIsMain =
+        state.isInstalled && (checking || (isPatched && !state.isUpdateAvailable));
     const PegiIcon = game ? PEGI_ICONS[String(game.pegi)] : undefined;
 
     const openInstall = async () => {
@@ -90,14 +94,6 @@ export function GameView({ gameId }: { gameId: string | null }) {
         }
 
         try {
-            if (!(await invoke<boolean>('check_xdelta'))) {
-                showMessage({
-                    body: "Před instalací se ujistěte, že máte nainstalovaný package 'xdelta3'. Pokud problém přetrvává, kontaktujte nás.",
-                });
-
-                return;
-            }
-
             await state.checkFolder();
             setInstallOpen(true);
         } catch (e) {
@@ -130,6 +126,8 @@ export function GameView({ gameId }: { gameId: string | null }) {
             showMessage({ body: `Hru nelze spustit - ${e}` }),
         );
     };
+
+    const openReport = () => openUrl(`${REPORT_URL}?hra=${gameId}`);
 
     const openStore = () =>
         game &&
@@ -174,22 +172,21 @@ export function GameView({ gameId }: { gameId: string | null }) {
 
                     <div className="space-y-8 px-8 pt-2 pb-12">
                         <div className="flex flex-wrap gap-2">
-                            {state.pathLoading && !installOpen ? (
-                                <Button size="lg" variant="secondary" isDisabled>
-                                    <Spinner size="sm" color="current" />
-                                    Kontroluji soubory
-                                </Button>
-                            ) : state.isUpdateAvailable ? (
+                            {state.isUpdateAvailable && !checking ? (
                                 <Button size="lg" isDisabled={!online} onPress={openInstall}>
                                     <RefreshCw className="size-5" />
                                     Aktualizovat
                                 </Button>
-                            ) : installed && isPatched ? (
-                                <Button size="lg" variant="secondary" isDisabled={!online} onPress={openInstall}>
-                                    <RefreshCw className="size-5" />
-                                    Přeinstalovat
+                            ) : playIsMain ? (
+                                <Button
+                                    size="lg"
+                                    className="bg-success text-success-foreground"
+                                    onPress={openGame}
+                                >
+                                    <Play className="size-5" />
+                                    Spustit hru
                                 </Button>
-                            ) : patches.length ? (
+                            ) : checking ? null : patches.length ? (
                                 <Button
                                     size="lg"
                                     className="bg-success text-success-foreground"
@@ -206,7 +203,19 @@ export function GameView({ gameId }: { gameId: string | null }) {
                                 </Button>
                             )}
 
-                            {state.isInstalled ? (
+                            {checking && !playIsMain && (
+                                <Button size="lg" variant="secondary" isDisabled>
+                                    <Spinner size="sm" color="current" />
+                                    Kontroluji soubory
+                                </Button>
+                            )}
+
+                            {playIsMain ? (
+                                <Button size="lg" variant="secondary" onPress={openReport}>
+                                    <Bug className="size-5" />
+                                    Nahlásit chybu
+                                </Button>
+                            ) : state.isInstalled ? (
                                 <Button size="lg" variant="secondary" onPress={openGame}>
                                     <Play className="size-5" />
                                     Spustit hru
@@ -224,16 +233,63 @@ export function GameView({ gameId }: { gameId: string | null }) {
                                 )
                             )}
 
-                            {isPatched && (
-                                <Button
-                                    size="lg"
-                                    variant="danger-soft"
-                                    className="ml-auto"
-                                    onPress={() => setUninstallOpen(true)}
-                                >
-                                    <Trash2 className="size-5" />
-                                    Odinstalovat češtinu
-                                </Button>
+                            {(isPatched || playIsMain) && (
+                                <Dropdown>
+                                    <Button
+                                        isIconOnly
+                                        size="lg"
+                                        variant="secondary"
+                                        aria-label="Další možnosti"
+                                    >
+                                        <Ellipsis className="size-5" />
+                                    </Button>
+                                    <Dropdown.Popover placement="bottom end" className="min-w-60">
+                                        <Dropdown.Menu
+                                            aria-label="Další možnosti"
+                                            onAction={(key) => {
+                                                if (key === 'reinstall') {
+                                                    openInstall();
+                                                } else if (key === 'report') {
+                                                    openReport();
+                                                } else if (key === 'uninstall') {
+                                                    setUninstallOpen(true);
+                                                }
+                                            }}
+                                        >
+                                            {state.isUpdateAvailable && !checking ? (
+                                                <Dropdown.Item id="report" textValue="Nahlásit chybu">
+                                                    <Bug className="size-4 text-muted" />
+                                                    <Label>Nahlásit chybu</Label>
+                                                </Dropdown.Item>
+                                            ) : (
+                                                <Dropdown.Item
+                                                    id="reinstall"
+                                                    textValue="Přeinstalovat"
+                                                    isDisabled={!online || checking}
+                                                >
+                                                    <RefreshCw className="size-4 text-muted" />
+                                                    <Label>Přeinstalovat</Label>
+                                                </Dropdown.Item>
+                                            )}
+                                            <Dropdown.Item
+                                                id="uninstall"
+                                                textValue="Odinstalovat češtinu"
+                                                variant="danger"
+                                                isDisabled={checking}
+                                            >
+                                                <Trash2 className="size-4" />
+                                                <Label>Odinstalovat češtinu</Label>
+                                            </Dropdown.Item>
+                                        </Dropdown.Menu>
+                                    </Dropdown.Popover>
+                                </Dropdown>
+                            )}
+
+                            {checking && playIsMain && (
+                                <span className="flex items-center gap-2 px-2 text-sm text-muted">
+                                    <Spinner size="sm" color="current" />
+                                    Kontroluji soubory
+                                </span>
                             )}
                         </div>
 

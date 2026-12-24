@@ -4,7 +4,6 @@ import { api, ApiError, serverUrl } from '@/lib/api';
 import { debugPrint, STRINGS } from '@/lib/config';
 import type { FolderState } from '@/lib/game-files';
 import {
-    clearMd5Cache,
     detectFolderState,
     EMPTY_FOLDER_STATE,
     hasGameExe,
@@ -19,7 +18,7 @@ import {
     removeInstalledPatch,
     saveInstalledPatch,
 } from '@/lib/installed-patches';
-import { loadSteamHeroUrl } from '@/lib/steam';
+import { loadSteamHeroUrl, steamAppId } from '@/lib/steam';
 
 const PATH_TYPING_DELAY = 400;
 
@@ -250,6 +249,8 @@ export function useGame(
         }
     };
 
+    const recheck = () => changePath(gamePath, { selectNewest: true });
+
     const selectInstall = (path: string) => changePath(path, { selectNewest: true });
 
     const selectPatch = (patchOffset: number) =>
@@ -260,7 +261,6 @@ export function useGame(
             return;
         }
 
-        clearMd5Cache();
         setFolder((state) => ({
             ...state,
             isFolderOk: true,
@@ -282,7 +282,6 @@ export function useGame(
             return;
         }
 
-        clearMd5Cache();
         setFolder((state) => ({
             ...state,
             isBackup: false,
@@ -294,6 +293,9 @@ export function useGame(
     };
 
     const { gameVersion, installedPatch, usablePatches } = folder;
+    const install = installs.find(({ path }) => path === gamePath);
+    const isSteamPath = /[\\/]steamapps[\\/]common[\\/]/i.test(gamePath);
+    const store = install?.store ?? (isSteamPath ? 'steam' : null);
     const patches = game?.patches ?? [];
     const installedVersion = patches[installedPatch]?.version;
 
@@ -310,6 +312,13 @@ export function useGame(
         folder,
         pathLoading,
         installs,
+        store,
+        // null for games from other stores
+        steamId:
+            store === 'steam'
+                ? (install?.steamId ?? steamAppId(game?.steam ?? ''))
+                : null,
+        hasUnknownFiles: folder.hasExe && !folder.isFolderOk,
         isInstalled: gameId !== null && getInstalledPatch(gameId) !== undefined,
         installedVersion,
         isUpdateAvailable:
@@ -318,6 +327,7 @@ export function useGame(
         reload: () => setAttempt((n) => n + 1),
         checkFolder,
         selectInstall,
+        recheck,
         changePath,
         typePath: (path: string) => changePath(path, { delay: PATH_TYPING_DELAY }),
         selectPatch,

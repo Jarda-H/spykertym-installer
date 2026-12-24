@@ -18,7 +18,7 @@ const MATCHES = ['steamId', 'sameName', 'similarName'] as const;
 
 type Match = (typeof MATCHES)[number];
 
-export type GameInstall = { store: Store; path: string };
+export type GameInstall = { store: Store; path: string; steamId: string | null };
 
 export const STORE_NAMES: Record<Store, string> = {
     steam: 'Steam',
@@ -92,14 +92,14 @@ export async function findGameInstalls(game: Game): Promise<GameInstall[]> {
         );
         const found = new Map<string, GameInstall>();
 
-        for (const { store, path } of candidates) {
+        for (const { store, path, steam_id } of candidates) {
             for (const root of possibleRoots(path, game)) {
                 if (await hasGameExe(root, game)) {
                     // two launchers may know the same folder
                     const key = root.toLowerCase();
 
                     if (!found.has(key)) {
-                        found.set(key, { store, path: root });
+                        found.set(key, { store, path: root, steamId: steam_id });
                     }
 
                     break;
@@ -113,7 +113,7 @@ export async function findGameInstalls(game: Game): Promise<GameInstall[]> {
 
         return candidates
             .filter((install) => install.match === 'steamId')
-            .map(({ store, path }) => ({ store, path }));
+            .map(({ store, path, steam_id }) => ({ store, path, steamId: steam_id }));
     } catch (e) {
         debugPrint('[stores] Could not read installed games:', e);
 

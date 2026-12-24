@@ -37,31 +37,68 @@ export function patchFilePath(
         : join(gamePath, normalizePath(file.path));
 }
 
-let md5Cache = new Map<string, string | null>();
+const MD5_CACHE_KEY = 'md5-cache';
+const MD5_CACHE_LIMIT = 2000;
+const PARALLEL_CHECKS = 4;
 
-export function clearMd5Cache() {
-    md5Cache = new Map();
+type CachedMd5 = { stamp: string; md5: string };
+
+function loadMd5Cache(): Map<string, CachedMd5> {
+    try {
+        return new Map(JSON.parse(localStorage.getItem(MD5_CACHE_KEY) ?? '[]'));
+    } catch {
+        return new Map();
+    }
+}
+
+const md5Cache = loadMd5Cache();
+
+function cacheMd5(path: string, entry: CachedMd5) {
+    // the oldest entries go first
+    md5Cache.delete(path);
+    md5Cache.set(path, entry);
+
+    for (const oldest of md5Cache.keys()) {
+        if (md5Cache.size <= MD5_CACHE_LIMIT) {
+            break;
+        }
+
+        md5Cache.delete(oldest);
+    }
+
+    try {
+        localStorage.setItem(MD5_CACHE_KEY, JSON.stringify([...md5Cache]));
+    } catch (e) {
+        debugPrint('[MD5] Could not save the cache:', e);
+    }
 }
 
 async function getMd5(
     path: string,
     onProgress?: OnProgress,
 ): Promise<string | null> {
-    onProgress?.(`Kontrolování souboru ${await basename(path)}`);
-    const modified = await invoke<string>('get_last_modified', { path }).catch(
+    // time of the last change and size
+    const stamp = await invoke<string>('get_file_stamp', { path }).catch(
         () => null,
     );
-    const key = `${path}_${modified}`;
 
-    if (md5Cache.has(key)) {
-        return md5Cache.get(key) ?? null;
+    if (stamp === null) {
+        return null;
     }
 
-    try {
-        const hash = await invoke<string>('get_md5', { path });
-        md5Cache.set(key, hash);
+    const cached = md5Cache.get(path);
 
-        return hash;
+    if (cached?.stamp === stamp) {
+        return cached.md5;
+    }
+
+    onProgress?.(`Kontrolování souboru ${await basename(path)}`);
+
+    try {
+        const md5 = await invoke<string>('get_md5', { path });
+        cacheMd5(path, { stamp, md5 });
+
+        return md5;
     } catch {
         debugPrint(`[MD5] Could not get MD5 for ${path}`);
 
@@ -77,9 +114,20 @@ export async function checkPatch(
     let patched = 0;
     let original = 0;
 
-    for (const file of patch.files) {
+    let checks: Promise<string | null>[] = [];
+
+    for (const [index, file] of patch.files.entries()) {
         const path = await patchFilePath(gamePath, patch, file);
-        const md5 = await getMd5(path, onProgress);
+
+        if (index % PARALLEL_CHECKS === 0) {
+            checks = patch.files
+                .slice(index, index + PARALLEL_CHECKS)
+                .map(async (next) =>
+                    getMd5(await patchFilePath(gamePath, patch, next), onProgress),
+                );
+        }
+
+        const md5 = await checks[index % PARALLEL_CHECKS];
         debugPrint(
             `[MD5] ${path} | is: ${md5} | original: ${file.old} | patched: ${file.new}`,
         );
@@ -117,6 +165,7 @@ async function hasBackup(gamePath: string, patch: Patch): Promise<boolean> {
 }
 
 export type FolderState = {
+    hasExe: boolean;
     isFolderOk: boolean;
     gameVersion: GameVersion;
     usablePatches: number[];
@@ -126,6 +175,7 @@ export type FolderState = {
 };
 
 export const EMPTY_FOLDER_STATE: FolderState = {
+    hasExe: false,
     isFolderOk: false,
     gameVersion: 'unknown',
     usablePatches: [],
@@ -233,6 +283,7 @@ export async function detectFolderState(
     debugPrint(`[MD5] Game version: ${gameVersion}, patch: ${offset}`);
 
     return {
+        hasExe: true,
         isFolderOk: gameVersion !== 'unknown',
         gameVersion,
         usablePatches,

@@ -1,18 +1,15 @@
 // Windows release, remove the console window
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use futures::channel::oneshot;
 use futures::future::{AbortHandle, Abortable};
 use sha2::Digest;
 use std::fs::OpenOptions;
 use std::io;
 use std::io::Write;
-use std::process::Command;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, SystemTime};
 use tauri::Emitter;
-use tokio::time::sleep;
 
 mod auth;
 mod stores;
@@ -20,8 +17,6 @@ mod stores;
 
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 
 /// A bare file or folder name: no separators, no drive, not `.`/`..`.
 fn is_plain_name(name: &str) -> bool {
@@ -456,45 +451,6 @@ async fn unzip_file(path: String) -> Result<Vec<String>, String> {
 async fn patch_file(mut path: String, patch: String, base: String) -> Result<String, String> {
     ensure_in_game(&base, &path)?;
     ensure_in_temp(&patch)?;
-    const NO_WINDOW_FLAG: u32 = 0x08000000;
-    let temp_path = {
-        #[cfg(windows)]
-        {
-            let mut temp_path = std::env::temp_dir();
-            let xdelta3 = include_bytes!("./xdelta.exe");
-
-            // spawn xdelta in temp
-            temp_path.push("xdelta3.exe");
-            // if xdelta3.exe doesn't exist, create it
-            if !temp_path.exists() {
-                std::fs::write(&temp_path, xdelta3)
-                    .map_err(|e| format!("Nepodařilo se vytvořit xdelta3.exe: {}", e))?;
-            }
-            temp_path
-        }
-        #[cfg(not(windows))]
-        {
-            // check if xdelta3 is installed
-            let check = std::process::Command::new("which").arg("xdelta3").output();
-            match check {
-                Ok(output) => {
-                    if !output.status.success() {
-                        return Err("Package xdelta3 není nainstalován. Prosím nainstalujte jej a zkuste to znovu.".into());
-                    }
-                    std::path::PathBuf::from(
-                        String::from_utf8_lossy(&output.stdout).trim().to_string(),
-                    )
-                }
-                Err(_) => {
-                    return Err(
-                        "Package xdelta3 není nainstalován. Prosím nainstalujte jej a zkuste to znovu."
-                            .into(),
-                    );
-                }
-            }
-        }
-    };
-
     //if the path ends with .backup, rename it to be without the .backup
     if path.ends_with(".backup") {
         let old_path = std::path::Path::new(&path);
@@ -507,99 +463,35 @@ async fn patch_file(mut path: String, patch: String, base: String) -> Result<Str
     // let output be path + ".patched"
     let output = format!("{}.patched", path);
 
-    // Clone values for the thread
-    let temp_path_clone = temp_path.clone();
-    let path_clone = path.clone();
-    let output_clone = output.clone();
-    let patch_clone = patch.clone();
+    let source = path.clone();
+    let patched = output.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        xdelta_rs::decode(
+            Some(source.as_ref()),
+            patch.as_ref(),
+            patched.as_ref(),
+            &mut |_| {},
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    result.map_err(|e| match e {
+        xdelta_rs::Error::WrongSource(_) => "wrong source".to_string(),
+        e => e.to_string(),
+    })?;
 
-    // Create a oneshot channel for communicating the result
-    let (sender, receiver) = oneshot::channel();
-
-    // wait for xdelta (av checks etc.)
-    #[cfg(windows)]
-    {
-        let mut retries = 0;
-        const MAX_RETRIES: u32 = 10;
-        loop {
-            let mut command = Command::new(&temp_path);
-            command.arg("--help");
-            #[cfg(windows)]
-            {
-                command.creation_flags(NO_WINDOW_FLAG);
-            }
-            match command.output() {
-                Ok(_) => break,
-                Err(e) => {
-                    if retries >= MAX_RETRIES {
-                        return Err(format!("Nepodařilo se spustit xdelta3. {}", e));
-                    }
-                    if !temp_path.exists() {
-                        return Err("Soubor xdelta3 byl smazán.".into());
-                    }
-                    sleep(Duration::from_millis(500)).await;
-                    retries += 1;
-                }
-            }
-        }
+    // the original becomes the backup, renaming is instant even for huge files
+    let backup = format!("{}.backup", path);
+    if let Err(e) = retry_if_locked(|| std::fs::rename(&path, &backup)) {
+        let _ = std::fs::remove_file(&output);
+        return Err(format!("Nepodařilo se vytvořit zálohu: {}", e));
     }
-
-    // Spawn a thread to execute the command
-    thread::spawn(move || {
-        let mut command = Command::new(temp_path_clone);
-        command.arg("-d");
-        command.arg("-f");
-        command.arg("-s");
-        command.arg(path_clone);
-        command.arg(patch_clone);
-        command.arg(output_clone);
-        #[cfg(windows)]
-        {
-            command.creation_flags(NO_WINDOW_FLAG);
-        }
-
-        println!("Running command: {:?}", command);
-        let out = command.output();
-        let _ = sender.send(out);
-    });
-
-    // Await the result from the thread
-    let out = receiver
-        .await
-        .map_err(|_| "Thread communication failed".to_string())?;
-
-    match out {
-        Ok(out) => {
-            let output_xdelta = String::from_utf8_lossy(&out.stderr).to_string();
-            if output_xdelta.is_empty() {
-                // backup the original file
-                let backup = format!("{}.backup", path);
-                retry_if_locked(|| std::fs::copy(&path, &backup))
-                    .map_err(|e| format!("Nepodařilo se vytvořit zálohu: {}", e))?;
-                // rename the patched file to the original file
-                let path = std::path::Path::new(&path);
-                // set patch path, its path + .patched
-                let output_path = std::path::Path::new(&output);
-                println!("try to rename {:?} to {:?}", output_path, path);
-                match retry_if_locked(|| std::fs::rename(output_path, &path)) {
-                    Ok(_) => {
-                        if !path.exists() {
-                            println!("Rename wasn't successful");
-                            return Err("Nepodařilo se přejmenovat soubor".into());
-                        }
-                        Ok("ok".into())
-                    }
-                    Err(e) => {
-                        println!("An error occurred: {}", e);
-                        Err("Failed to rename file".into())
-                    }
-                }
-            } else {
-                Err(output_xdelta)
-            }
-        }
-        Err(e) => Err(e.to_string()),
+    if let Err(e) = retry_if_locked(|| std::fs::rename(&output, &path)) {
+        let _ = std::fs::rename(&backup, &path);
+        let _ = std::fs::remove_file(&output);
+        return Err(format!("Nepodařilo se přejmenovat soubor: {}", e));
     }
+    Ok("ok".into())
 }
 
 fn md5_of_file(path: &str) -> io::Result<String> {
@@ -619,11 +511,14 @@ fn md5_of_file(path: &str) -> io::Result<String> {
 
 #[tauri::command]
 async fn get_md5(path: String) -> Result<String, String> {
-    md5_of_file(&path).map_err(|_| "error".to_string())
+    tokio::task::spawn_blocking(move || md5_of_file(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "error".to_string())
 }
 
 #[tauri::command]
-async fn get_last_modified(path: String) -> Result<String, String> {
+async fn get_file_stamp(path: String) -> Result<String, String> {
     let metadata = std::fs::metadata(path);
     match metadata {
         Ok(metadata) => {
@@ -633,7 +528,7 @@ async fn get_last_modified(path: String) -> Result<String, String> {
                     let duration = time
                         .duration_since(SystemTime::UNIX_EPOCH)
                         .unwrap_or_default();
-                    Ok(duration.as_secs().to_string())
+                    Ok(format!("{}_{}", duration.as_nanos(), metadata.len()))
                 }
                 Err(_) => Err("error".into()),
             }
@@ -673,11 +568,6 @@ async fn delete_temps(folder: String) -> Result<String, String> {
     if !is_plain_name(&folder) {
         return Err(format!("Neplatný název složky: {}", folder));
     }
-    // also del the xdelta3.exe
-    let mut temp_path = std::env::temp_dir();
-    temp_path.push("xdelta3.exe");
-    // av
-    let _ = std::fs::remove_file(&temp_path);
     // delete the folder (temp folder + folder name)
     let mut folder_del = std::env::temp_dir();
     folder_del.push(folder);
@@ -1117,22 +1007,6 @@ async fn update_the_app(url: String, window: tauri::Window) -> Result<String, St
     std::process::exit(0);
 }
 
-#[tauri::command]
-fn check_xdelta() -> bool {
-    #[cfg(windows)]
-    {
-        return true; // is bundled
-    }
-    #[cfg(not(windows))]
-    {
-        let check = std::process::Command::new("which").arg("xdelta3").output();
-        match check {
-            Ok(output) => output.status.success(),
-            Err(_) => false,
-        }
-    }
-}
-
 fn main() {
     #[cfg(windows)]
     remove_old_exe();
@@ -1152,7 +1026,7 @@ fn main() {
             unzip_file,
             patch_file,
             get_md5,
-            get_last_modified,
+            get_file_stamp,
             backup_renew,
             create_sha256_hash_from_timestamp_with_salt,
             delete_temps,
@@ -1161,7 +1035,6 @@ fn main() {
             delete_file,
             check_files,
             update_the_app,
-            check_xdelta,
             auth::token_get,
             auth::token_set,
             auth::token_delete

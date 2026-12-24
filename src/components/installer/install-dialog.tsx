@@ -24,9 +24,8 @@ import {
     Languages,
     Play,
     RotateCw,
-    ShieldCheck,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { DialogSuccess } from '@/components/installer/dialog-success';
 import { EarlyAccessChip } from '@/components/installer/early-access-chip';
@@ -37,7 +36,7 @@ import { TaskProgress } from '@/components/installer/task-progress';
 import { useMarkBusy } from '@/hooks/use-busy';
 import type { GameState } from '@/hooks/use-game';
 import { useOnline } from '@/hooks/use-online';
-import { CONTACT_URL } from '@/lib/config';
+import { CONTACT_URL, STRINGS } from '@/lib/config';
 import { formatDateTime } from '@/lib/format';
 import {
     checkPatch,
@@ -49,6 +48,7 @@ import {
 import { STORE_NAMES } from '@/lib/game-path';
 import type { InstallProgress as Progress, LockedFiles } from '@/lib/install';
 import { installPatch } from '@/lib/install';
+import { verifySteamGame } from '@/lib/steam';
 
 type Step = 'path' | 'install' | 'done' | 'error';
 
@@ -68,6 +68,55 @@ function StatusAlert({
                 <Alert.Title className="flex flex-wrap items-center gap-x-3 gap-y-1">
                     {children}
                 </Alert.Title>
+            </Alert.Content>
+        </Alert>
+    );
+}
+
+function UnknownFilesAlert({
+    steamId,
+    onVerify,
+    onRecheck,
+}: {
+    steamId: string | null;
+    onVerify: (steamId: string) => void;
+    onRecheck: () => void;
+}) {
+    return (
+        <Alert status="warning">
+            <Alert.Indicator />
+            <Alert.Content>
+                <Alert.Title>Hra má upravené nebo neznámé soubory</Alert.Title>
+                <Alert.Description className="space-y-3">
+                    <p>
+                        {steamId
+                            ? 'Nechte Steam ověřit soubory hry.'
+                            : 'Ověřte soubory hry v launcheru, ze kterého ji máte.'}{' '}
+                        Vrátí se tím původní soubory, takže přijdete o nainstalované
+                        mody.
+                    </p>
+                    <p>
+                        Pokud to nepomůže, čeština zatím nemusí podporovat vaši verzi
+                        hry.{' '}
+                        <a
+                            href={CONTACT_URL}
+                            className="text-link underline underline-offset-2"
+                        >
+                            Napište nám
+                        </a>.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                        {steamId && (
+                            <Button size="sm" onPress={() => onVerify(steamId)}>
+                                Ověřit ve Steamu
+                            </Button>
+                        )}
+                        <Button size="sm" variant="secondary" onPress={onRecheck}>
+                            <RotateCw className="size-4" />
+                            Zkontrolovat znovu
+                        </Button>
+                    </div>
+                </Alert.Description>
             </Alert.Content>
         </Alert>
     );
@@ -171,8 +220,25 @@ export function InstallDialog({
     const [cancelling, setCancelling] = useState(false);
     const abort = useRef<AbortController | null>(null);
     const [editing, setEditing] = useState(false);
+    const [verifying, setVerifying] = useState(false);
     const online = useOnline();
     useMarkBusy(step === 'install');
+    const { hasUnknownFiles, recheck } = state;
+    const latestRecheck = useRef(recheck);
+    latestRecheck.current = recheck;
+
+    // steam doesn't say when it's done, so check after returning to the window
+    useEffect(() => {
+        if (!isOpen || !verifying || !hasUnknownFiles || state.pathLoading) {
+            return;
+        }
+
+        const check = () => latestRecheck.current();
+        window.addEventListener('focus', check);
+
+        return () => window.removeEventListener('focus', check);
+    }, [isOpen, verifying, hasUnknownFiles, state.pathLoading]);
+
     const { game, gamePath, folder, pathLoading } = state;
     const { gameVersion, usablePatches, patchOffset, installedPatch, isFolderOk, isBackup } =
         folder;
@@ -201,6 +267,7 @@ export function InstallDialog({
 
         setStep('path');
         setEditing(false);
+        setVerifying(false);
         onClose();
     };
 
@@ -215,6 +282,13 @@ export function InstallDialog({
         if (typeof selected === 'string') {
             await state.changePath(selected);
         }
+    };
+
+    const verify = (steamId: string) => {
+        setVerifying(true);
+        verifySteamGame(steamId).catch((e) =>
+            showMessage({ body: `${STRINGS.steam_open_error} - ${e}` }),
+        );
     };
 
     const install = async () => {
@@ -361,14 +435,14 @@ export function InstallDialog({
                                                     <ListBox.Item
                                                         key={path}
                                                         id={path}
-                                                        textValue={`${STORE_NAMES[store]} – ${path}`}
+                                                        textValue={`${STORE_NAMES[store]} – ${folderName(path)}`}
                                                         className="flex-col items-start gap-0.5"
                                                     >
                                                         <span className="font-medium">
                                                             {STORE_NAMES[store]}
                                                         </span>
-                                                        <span className="text-xs break-all text-muted">
-                                                            {path}
+                                                        <span title={path} className="text-xs text-muted">
+                                                            {folderName(path)}
                                                         </span>
                                                     </ListBox.Item>
                                                 ))}
@@ -392,6 +466,7 @@ export function InstallDialog({
                                                 title={gamePath}
                                             >
                                                 {folderName(gamePath)}
+                                                {state.store && ` (${STORE_NAMES[state.store]})`}
                                             </SummaryRow>
                                             <SummaryRow
                                                 icon={<Languages className="size-5" />}
@@ -483,7 +558,13 @@ export function InstallDialog({
                                             >
                                                 Probíhá kontrola složky
                                             </StatusAlert>
-                                        ) : !gamePath ? null : gameVersion === 'unknown' ||
+                                        ) : !gamePath ? null : hasUnknownFiles ? (
+                                            <UnknownFilesAlert
+                                                steamId={state.steamId}
+                                                onVerify={verify}
+                                                onRecheck={recheck}
+                                            />
+                                        ) : gameVersion === 'unknown' ||
                                           !usablePatches.includes(patchOffset) ? (
                                             <StatusAlert status="warning">
                                                 {usablePatches.length

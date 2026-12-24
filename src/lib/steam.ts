@@ -7,6 +7,10 @@ export function steamAppId(url: string): string | null {
     return url.match(STORE_APP)?.[1] ?? null;
 }
 
+export function verifySteamGame(appId: string) {
+    return openUrl(`steam://validate/${appId}`);
+}
+
 export function isSteamLink(link: string): boolean {
     return /^(https?:)?\/\/store\.steampowered\.com/.test(link);
 }

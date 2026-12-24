@@ -11,7 +11,6 @@ Instalátor češtin do her.
 
 - [Bun](https://bun.sh)
 - [Rust](https://rust-lang.org/tools/install/)
-- [Xdelta3](https://github.com/jmacd/xdelta) (pouze pro Linux, Windows má exe přibalené do instalačky)
 
 ## Instalace
 ```bash

@@ -260,9 +260,7 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
                     const message = String(err);
 
                     fail(
-                        message.startsWith(
-                            'xdelta3: target window checksum mismatch: XD3_INVALID_INPUT',
-                        ) ? (
+                        message === 'wrong source' ? (
                             <>
                                 U souboru {file.patch} - <b>nesedí hash</b>,
                                 zkontrolujte jestli už nemáte patch
