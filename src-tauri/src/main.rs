@@ -15,11 +15,8 @@ use tauri::Emitter;
 use tokio::time::sleep;
 
 mod auth;
+mod stores;
 
-#[cfg(not(windows))]
-use std::env;
-#[cfg(not(windows))]
-use std::path::PathBuf;
 
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
@@ -111,42 +108,6 @@ async fn steam_is_installed() -> Result<String, String> {
     #[cfg(windows)]
     {
         steam_install_path().ok_or_else(|| "Steam not found".into())
-    }
-}
-
-#[tauri::command]
-async fn get_steam_vdf() -> Result<String, String> {
-    #[cfg(not(windows))]
-    {
-        let home = env::var("HOME").map_err(|_| "Could not find HOME directory".to_string())?;
-
-        // Standard
-        let mut vdf_path = PathBuf::from(&home);
-        vdf_path.push(".local/share/Steam/steamapps/libraryfolders.vdf");
-
-        // Flatpak
-        if !vdf_path.exists() {
-            vdf_path = PathBuf::from(&home);
-            vdf_path.push(
-                ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/libraryfolders.vdf",
-            );
-        }
-
-        if !vdf_path.exists() {
-            return Err("Steam vdf file not found".into());
-        }
-
-        std::fs::read_to_string(vdf_path).map_err(|e| format!("Failed reading VDF: {}", e))
-    }
-    #[cfg(windows)]
-    {
-        let value = steam_install_path().ok_or("Steam not found")?;
-        let steam_library = std::path::PathBuf::from(value)
-            .join("steamapps")
-            .join("libraryfolders.vdf");
-
-        std::fs::read_to_string(steam_library)
-            .map_err(|e| format!("Failed to read libraryfolders.vdf: {}", e))
     }
 }
 
@@ -1184,7 +1145,7 @@ fn main() {
         .plugin(tauri_plugin_oauth::init())
         .invoke_handler(tauri::generate_handler![
             steam_is_installed,
-            get_steam_vdf,
+            stores::get_store_games,
             file_exists,
             download,
             cancel_download,

@@ -1,10 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import * as VDF from 'vdf-parser';
-import { debugPrint } from '@/lib/config';
-import { normalizePath } from '@/lib/game-files';
 
-const STORE_APP = /https?:\/\/store\.steampowered\.com\/app\/(\d+)/;
+const STORE_APP = /^(?:https?:)?\/\/store\.steampowered\.com\/app\/(\d+)/;
 
 export function steamAppId(url: string): string | null {
     return url.match(STORE_APP)?.[1] ?? null;
@@ -27,44 +24,6 @@ export function loadSteamHeroUrl(storeUrl: string): Promise<string | null> {
         img.onerror = () => resolve(null);
         img.src = url;
     });
-}
-
-type LibraryFolders = {
-    libraryfolders: Record<
-        string,
-        { path?: string; apps?: Record<string, unknown> } | string
-    >;
-};
-
-export async function findSteamGamePath(
-    storeUrl: string,
-    folder: string,
-): Promise<string | null> {
-    const id = steamAppId(storeUrl);
-
-    if (!id) {
-        return null;
-    }
-
-    try {
-        const vdf = await invoke<string>('get_steam_vdf');
-        const parsed = VDF.parse(vdf) as LibraryFolders;
-        const library = Object.values(parsed.libraryfolders).find(
-            (lib) => typeof lib === 'object' && lib.apps?.[id],
-        );
-
-        if (typeof library !== 'object' || !library.path) {
-            return null;
-        }
-
-        const base = library.path.replaceAll('\\\\', '\\');
-
-        return normalizePath(`${base}\\steamapps\\common\\${folder}`);
-    } catch (e) {
-        debugPrint('[steam] Could not read libraryfolders.vdf:', e);
-
-        return null;
-    }
 }
 
 export async function openStoreLink(link: string) {

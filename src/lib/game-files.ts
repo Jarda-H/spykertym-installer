@@ -138,7 +138,43 @@ export async function exePath(
     gamePath: string,
     patch: Patch | undefined,
 ): Promise<string | null> {
-    return patch?.exe ? join(gamePath, patch.exe) : null;
+    return patch?.exe ? join(gamePath, normalizePath(patch.exe)) : null;
+}
+
+async function hasExe(gamePath: string, patch: Patch): Promise<boolean> {
+    const exe = await exePath(gamePath, patch);
+
+    return exe !== null && (await fileExists(exe));
+}
+
+export async function hasGameExe(gamePath: string, game: Game): Promise<boolean> {
+    const found = await Promise.all(
+        game.patches.map((patch) => hasExe(gamePath, patch)),
+    );
+
+    return found.includes(true);
+}
+
+// updates are applied to the backups
+async function fitsBackups(gamePath: string, patch: Patch): Promise<boolean> {
+    if (!patch.files.length) {
+        return false;
+    }
+
+    for (const file of patch.files) {
+        if (!file.old) {
+            return false;
+        }
+
+        const path = await patchFilePath(gamePath, patch, file);
+        const original = (await getMd5(`${path}.backup`)) ?? (await getMd5(path));
+
+        if (original !== file.old) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 export async function detectFolderState(
@@ -147,9 +183,11 @@ export async function detectFolderState(
     patchOffset: number,
     onProgress?: OnProgress,
 ): Promise<FolderState> {
-    const exe = await exePath(gamePath, game.patches[patchOffset]);
+    const exeFound = gamePath
+        ? await Promise.all(game.patches.map((patch) => hasExe(gamePath, patch)))
+        : [];
 
-    if (!gamePath || !exe || !(await fileExists(exe))) {
+    if (!exeFound.includes(true)) {
         return { ...EMPTY_FOLDER_STATE, patchOffset };
     }
 
@@ -167,7 +205,7 @@ export async function detectFolderState(
             offset = index;
             usablePatches.push(index);
             isBackup ||= await hasBackup(gamePath, patch);
-        } else if (version === 'original') {
+        } else if (version === 'original' && (exeFound[index] || !patch.exe)) {
             if (gameVersion !== 'patched') {
                 gameVersion = 'original';
             }
@@ -175,7 +213,20 @@ export async function detectFolderState(
         }
     }
 
-    if (gameVersion !== 'patched' && usablePatches.length) {
+    if (gameVersion === 'patched') {
+        for (const [index, patch] of game.patches.entries()) {
+            if (
+                !usablePatches.includes(index) &&
+                exeFound[index] &&
+                (await fitsBackups(gamePath, patch))
+            ) {
+                usablePatches.push(index);
+            }
+        }
+
+        // the newest first
+        usablePatches.sort((a, b) => a - b);
+    } else if (usablePatches.length) {
         offset = usablePatches[0];
     }
 

@@ -3,7 +3,15 @@ export type InstalledPatch = {
     version: string;
     path: string;
     missing?: boolean;
+    otherEditionVersion?: string;
 };
+
+export function isOutdated(patch: InstalledPatch, latestVersion: string): boolean {
+    return (
+        latestVersion !== patch.version &&
+        latestVersion !== patch.otherEditionVersion
+    );
+}
 
 const KEY = 'installed_patches';
 

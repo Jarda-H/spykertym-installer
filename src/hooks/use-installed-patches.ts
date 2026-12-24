@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useOnline } from '@/hooks/use-online';
 import { api } from '@/lib/api';
 import {
+    isOutdated,
     parseInstalledPatches,
     readInstalledPatches,
     subscribeInstalledPatches,
@@ -54,7 +55,7 @@ export function useInstalledStatuses(): Map<string, InstalledStatus> {
 
                     return [
                         id,
-                        version !== undefined && version !== patch.version
+                        version !== undefined && isOutdated(patch, version)
                             ? 'outdated'
                             : 'installed',
                     ];

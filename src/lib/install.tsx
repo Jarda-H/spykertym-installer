@@ -244,7 +244,9 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
                     // Updating a translation patches the original (the backup)
                     await invoke('patch_file', {
                         path:
-                            ctx.isBackup && ctx.gameVersion === 'patched'
+                            ctx.isBackup &&
+                            ctx.gameVersion === 'patched' &&
+                            (await fileExists(backup))
                                 ? backup
                                 : target,
                         patch: patchFilePath,

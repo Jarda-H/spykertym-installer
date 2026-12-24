@@ -52,7 +52,7 @@ document.addEventListener('click', (e) => {
         e.preventDefault();
         openUrl(link.href);
     }
-});
+}, true);
 
 restoreMissingPointerEvents();
 initTheme();

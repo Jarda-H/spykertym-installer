@@ -3877,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "spykertym-installer"
-version = "2.1.2"
+version = "2.2.0"
 dependencies = [
  "dotenv",
  "futures",

@@ -40,7 +40,7 @@ import {
     PROFILE_URL,
 } from '@/lib/config';
 import { formatDateTime } from '@/lib/format';
-import { getInstalledPatches } from '@/lib/installed-patches';
+import { getInstalledPatches, isOutdated } from '@/lib/installed-patches';
 import { getTheme, setTheme } from '@/lib/theme';
 import type { Theme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
@@ -236,11 +236,11 @@ export function Titlebar({
 
             if (!latest) {
                 outdated.push({ id, text: `Hra s ID ${id} není na serveru dostupná` });
-            } else if (latest.version === patch.version) {
+            } else if (!isOutdated(patch, latest.version)) {
                 current.push({
                     id,
                     gameId: id,
-                    text: `${latest.name || id} - verze ${patch.version} z ${formatDateTime(latest.release)}`,
+                    text: `${latest.name || id} - verze ${patch.version}${latest.version === patch.version ? ` z ${formatDateTime(latest.release)}` : ''}`,
                 });
             } else {
                 outdated.push({

@@ -27,7 +27,7 @@ import { useGame } from '@/hooks/use-game';
 import { useOnline } from '@/hooks/use-online';
 import { STRINGS } from '@/lib/config';
 import { formatDateTime } from '@/lib/format';
-import { isSafeRelativePath } from '@/lib/game-files';
+import { isSafeRelativePath, normalizePath } from '@/lib/game-files';
 import { isSteamLink, openStoreLink, steamAppId } from '@/lib/steam';
 
 function newLinesToParagraphs(text: string): string {
@@ -98,7 +98,7 @@ export function GameView({ gameId }: { gameId: string | null }) {
                 return;
             }
 
-            state.checkFolder();
+            await state.checkFolder();
             setInstallOpen(true);
         } catch (e) {
             showMessage({
@@ -124,7 +124,7 @@ export function GameView({ gameId }: { gameId: string | null }) {
         const target =
             platform() !== 'windows' && appId
                 ? `steam://rungameid/${appId}`
-                : await join(state.gamePath, exe);
+                : await join(state.gamePath, normalizePath(exe));
 
         await openUrl(target).catch((e) =>
             showMessage({ body: `Hru nelze spustit - ${e}` }),

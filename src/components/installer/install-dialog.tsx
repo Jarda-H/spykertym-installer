@@ -43,8 +43,10 @@ import {
     checkPatch,
     exePath,
     fileExists,
+    hasGameExe,
     normalizePath,
 } from '@/lib/game-files';
+import { STORE_NAMES } from '@/lib/game-path';
 import type { InstallProgress as Progress, LockedFiles } from '@/lib/install';
 import { installPatch } from '@/lib/install';
 
@@ -241,7 +243,11 @@ export function InstallDialog({
             ((await checkPatch(gamePath, patch)) === 'original' || isBackup);
 
         if (!fits) {
-            showMessage({ body: 'Zvolená složka neobsahuje hru.' });
+            showMessage({
+                body: (await hasGameExe(gamePath, game))
+                    ? 'Tento patch není určen pro vaši verzi hry.'
+                    : 'Zvolená složka neobsahuje hru.',
+            });
             setEditing(true);
             setStep('path');
 
@@ -324,6 +330,52 @@ export function InstallDialog({
                                 <Modal.Heading>{title}</Modal.Heading>
                             </Modal.Header>
                             <Modal.Body className="space-y-4">
+                                {state.installs.length > 1 && (
+                                    <Select
+                                        fullWidth
+                                        variant="secondary"
+                                        placeholder="Jiná složka"
+                                        value={
+                                            state.installs.some((i) => i.path === gamePath)
+                                                ? gamePath
+                                                : null
+                                        }
+                                        onChange={(key) => {
+                                            if (key !== null) {
+                                                state.selectInstall(String(key));
+                                            }
+                                        }}
+                                        isDisabled={pathLoading}
+                                    >
+                                        <Label>
+                                            Hru máte nainstalovanou vícekrát, kam češtinu
+                                            nainstalovat?
+                                        </Label>
+                                        <Select.Trigger>
+                                            <Select.Value />
+                                            <Select.Indicator />
+                                        </Select.Trigger>
+                                        <Select.Popover maxHeight={320}>
+                                            <ListBox>
+                                                {state.installs.map(({ store, path }) => (
+                                                    <ListBox.Item
+                                                        key={path}
+                                                        id={path}
+                                                        textValue={`${STORE_NAMES[store]} – ${path}`}
+                                                        className="flex-col items-start gap-0.5"
+                                                    >
+                                                        <span className="font-medium">
+                                                            {STORE_NAMES[store]}
+                                                        </span>
+                                                        <span className="text-xs break-all text-muted">
+                                                            {path}
+                                                        </span>
+                                                    </ListBox.Item>
+                                                ))}
+                                            </ListBox>
+                                        </Select.Popover>
+                                    </Select>
+                                )}
                                 {checking ? (
                                     <div className="space-y-2">
                                         <TaskProgress label="Probíhá kontrola souborů hry" />
@@ -476,7 +528,7 @@ export function InstallDialog({
                                     isDisabled={
                                         !online ||
                                         pathLoading ||
-                                        (gameVersion !== 'patched' && !isFolderOk)
+                                        !usablePatches.includes(patchOffset)
                                     }
                                     onPress={install}
                                 >

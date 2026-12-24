@@ -7,7 +7,10 @@ import {
     clearMd5Cache,
     detectFolderState,
     EMPTY_FOLDER_STATE,
+    hasGameExe,
 } from '@/lib/game-files';
+import type { GameInstall } from '@/lib/game-path';
+import { findGameInstalls } from '@/lib/game-path';
 import { offlineCache } from '@/lib/offline-cache';
 import {
     getInstalledPatch,
@@ -16,11 +19,15 @@ import {
     removeInstalledPatch,
     saveInstalledPatch,
 } from '@/lib/installed-patches';
-import { findSteamGamePath, loadSteamHeroUrl } from '@/lib/steam';
+import { loadSteamHeroUrl } from '@/lib/steam';
 
 const PATH_TYPING_DELAY = 400;
 
 export type GameState = ReturnType<typeof useGame>;
+
+function otherEditionVersion(game: Game, usablePatches: number[]) {
+    return usablePatches.includes(0) ? undefined : game.patches[0]?.version;
+}
 
 export function useGame(
     gameId: string | null,
@@ -37,6 +44,7 @@ export function useGame(
     const [gamePath, setGamePath] = useState('');
     const [folder, setFolder] = useState<FolderState>(EMPTY_FOLDER_STATE);
     const [pathLoading, setPathLoading] = useState(false);
+    const [installs, setInstalls] = useState<GameInstall[]>([]);
     // Only the latest load / folder check may set the state.
     const run = useRef(0);
     const checkedPath = useRef<string | null>(null);
@@ -49,6 +57,7 @@ export function useGame(
                 game: id,
                 version: g.patches[state.installedPatch].version,
                 path,
+                otherEditionVersion: otherEditionVersion(g, state.usablePatches),
             });
             offlineCache.saveGame(id, g);
         }
@@ -71,6 +80,7 @@ export function useGame(
         setGamePath('');
         setFolder(EMPTY_FOLDER_STATE);
         setPathLoading(false);
+        setInstalls([]);
         checkedPath.current = null;
 
         (async () => {
@@ -133,20 +143,18 @@ export function useGame(
             }
 
             const savedPath = getSavedPath(gameId);
-            let path = savedPath ?? '';
-
-            if (!path && data.patches.length) {
-                path =
-                    (await findSteamGamePath(
-                        data.steam,
-                        data.patches[0].folder,
-                    )) ?? '';
-            }
+            const found = await findGameInstalls(data);
+            // the game may have moved since
+            const path =
+                savedPath && (await hasGameExe(savedPath, data))
+                    ? savedPath
+                    : (found[0]?.path ?? savedPath ?? '');
 
             if (!isCurrent()) {
                 return;
             }
 
+            setInstalls(found);
             setGamePath(path);
             setLoading(false);
 
@@ -155,14 +163,14 @@ export function useGame(
             }
 
             setPathLoading(true);
-            const state = await detectFolderState(data, savedPath, 0);
+            const state = await detectFolderState(data, path, 0);
 
             if (!isCurrent()) {
                 return;
             }
 
-            checkedPath.current = savedPath;
-            applyFolderState(gameId, data, savedPath, state);
+            checkedPath.current = path;
+            applyFolderState(gameId, data, path, state);
             setPathLoading(false);
 
             if (state.gameVersion !== 'patched') {
@@ -218,11 +226,31 @@ export function useGame(
         }
     };
 
-    const checkFolder = () => {
-        if (gamePath && !pathLoading && checkedPath.current !== gamePath) {
-            changePath(gamePath, { selectNewest: true });
+    // the game may have been installed or moved meanwhile
+    const checkFolder = async () => {
+        if (!game || pathLoading) {
+            return;
+        }
+
+        const current = run.current;
+        const found = await findGameInstalls(game);
+        const path =
+            gamePath && (await hasGameExe(gamePath, game))
+                ? gamePath
+                : (found[0]?.path ?? gamePath);
+
+        if (current !== run.current) {
+            return;
+        }
+
+        setInstalls(found);
+
+        if (path && (checkedPath.current !== path || !folder.isFolderOk)) {
+            changePath(path, { selectNewest: true });
         }
     };
+
+    const selectInstall = (path: string) => changePath(path, { selectNewest: true });
 
     const selectPatch = (patchOffset: number) =>
         setFolder((state) => ({ ...state, patchOffset }));
@@ -244,6 +272,7 @@ export function useGame(
             game: gameId,
             version: game.patches[folder.patchOffset].version,
             path: gamePath,
+            otherEditionVersion: otherEditionVersion(game, folder.usablePatches),
         });
         offlineCache.saveGame(gameId, game);
     };
@@ -280,6 +309,7 @@ export function useGame(
         gamePath,
         folder,
         pathLoading,
+        installs,
         isInstalled: gameId !== null && getInstalledPatch(gameId) !== undefined,
         installedVersion,
         isUpdateAvailable:
@@ -287,6 +317,7 @@ export function useGame(
             patches[usablePatches[0]]?.version !== installedVersion,
         reload: () => setAttempt((n) => n + 1),
         checkFolder,
+        selectInstall,
         changePath,
         typePath: (path: string) => changePath(path, { delay: PATH_TYPING_DELAY }),
         selectPatch,
