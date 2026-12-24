@@ -147,6 +147,7 @@ export const api = {
     },
     latestVersions: () => get<LatestVersions>('get/latest-versions'),
     appVersion: () => get<AppVersion>('version'),
+    messages: () => get<{ messages?: unknown }>('get/messages'),
 };
 
 export function serverUrl(url: string): string {

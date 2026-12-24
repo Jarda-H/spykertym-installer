@@ -197,6 +197,25 @@ async function hasExe(gamePath: string, patch: Patch): Promise<boolean> {
     return exe !== null && (await fileExists(exe));
 }
 
+// the selected patch may be for an edition that isn't in the folder
+export async function findExe(
+    gamePath: string,
+    game: Game,
+    patchOffset: number,
+): Promise<string | null> {
+    for (const patch of [game.patches[patchOffset], ...game.patches]) {
+        if (
+            patch?.exe &&
+            isSafeRelativePath(patch.exe) &&
+            (await hasExe(gamePath, patch))
+        ) {
+            return exePath(gamePath, patch);
+        }
+    }
+
+    return null;
+}
+
 export async function hasGameExe(gamePath: string, game: Game): Promise<boolean> {
     const found = await Promise.all(
         game.patches.map((patch) => hasExe(gamePath, patch)),

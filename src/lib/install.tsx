@@ -291,8 +291,8 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
             if (rollbackError) {
                 log.add(
                     <b>
-                        Některé soubory se nepodařilo vrátit, ověřte integritu
-                        hry ve Steamu
+                        Některé soubory se nepodařilo vrátit, ověřte soubory hry
+                        v launcheru
                     </b>,
                 );
             } else {
@@ -373,8 +373,8 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
             if (err.rollback_failed.length) {
                 log.add(
                     <b>
-                        Některé soubory se nepodařilo vrátit, ověřte integritu
-                        hry ve Steamu
+                        Některé soubory se nepodařilo vrátit, ověřte soubory hry
+                        v launcheru
                     </b>,
                 );
                 jsonLog.push(

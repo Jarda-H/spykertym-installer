@@ -1,5 +1,4 @@
 import { Alert, Button, Card, Dropdown, EmptyState, Label, Spinner } from '@heroui/react';
-import { join } from '@tauri-apps/api/path';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { platform } from '@tauri-apps/plugin-os';
 import {
@@ -18,6 +17,7 @@ import { SiSteam } from 'react-icons/si';
 import { EarlyAccessChip } from '@/components/installer/early-access-chip';
 import { InstallDialog } from '@/components/installer/install-dialog';
 import { useShowMessage } from '@/components/installer/message-dialog';
+import { GameMessage } from '@/components/installer/server-message';
 import { UninstallDialog } from '@/components/installer/uninstall-dialog';
 import { PEGI_ICONS } from '@/components/pegi-icons';
 import { SectionTitle } from '@/components/site/page-header';
@@ -28,14 +28,24 @@ import { useGame } from '@/hooks/use-game';
 import { useOnline } from '@/hooks/use-online';
 import { REPORT_URL, STRINGS } from '@/lib/config';
 import { formatDateTime } from '@/lib/format';
-import { isSafeRelativePath, normalizePath } from '@/lib/game-files';
+import { findExe } from '@/lib/game-files';
+import { STORE_NAMES } from '@/lib/game-path';
+import type { ServerMessage } from '@/lib/messages';
 import { isSteamLink, openStoreLink, steamAppId } from '@/lib/steam';
 
 function newLinesToParagraphs(text: string): string {
     return `<p>${text.replaceAll('\n', '</p><p>')}</p>`;
 }
 
-export function GameView({ gameId }: { gameId: string | null }) {
+export function GameView({
+    gameId,
+    messages,
+    onDismissMessage,
+}: {
+    gameId: string | null;
+    messages: ServerMessage[];
+    onDismissMessage: (id: string) => void;
+}) {
     const showMessage = useShowMessage();
     const state = useGame(gameId, (body) => showMessage({ body }));
     const [installOpen, setInstallOpen] = useState(false);
@@ -104,23 +114,27 @@ export function GameView({ gameId }: { gameId: string | null }) {
     };
 
     const openGame = async () => {
-        const exe = patches[folder.patchOffset]?.exe;
+        const isWindows = platform() === 'windows';
 
-        if (!exe) {
-            return;
-        }
-
-        if (!isSafeRelativePath(exe)) {
-            showMessage({ body: `Hru nelze spustit - neplatná cesta ${exe}` });
+        if (!isWindows && state.store && state.store !== 'steam') {
+            showMessage({
+                body: `Spusťte hru z launcheru ${STORE_NAMES[state.store]}.`,
+            });
 
             return;
         }
 
-        const appId = steamAppId(game?.steam ?? '');
+        const appId = state.steamId ?? steamAppId(game?.steam ?? '');
         const target =
-            platform() !== 'windows' && appId
+            !isWindows && appId
                 ? `steam://rungameid/${appId}`
-                : await join(state.gamePath, normalizePath(exe));
+                : game && (await findExe(state.gamePath, game, folder.patchOffset));
+
+        if (!target) {
+            showMessage({ body: 'Hru nelze spustit - ve složce není její exe.' });
+
+            return;
+        }
 
         await openUrl(target).catch((e) =>
             showMessage({ body: `Hru nelze spustit - ${e}` }),
@@ -292,6 +306,14 @@ export function GameView({ gameId }: { gameId: string | null }) {
                                 </span>
                             )}
                         </div>
+
+                        {messages.map((message) => (
+                            <GameMessage
+                                key={message.id}
+                                message={message}
+                                onDismiss={onDismissMessage}
+                            />
+                        ))}
 
                         {isPatched && installed && (
                             <Alert status={state.isUpdateAvailable ? 'warning' : 'accent'}>

@@ -3,14 +3,18 @@ import { useState } from 'react';
 import { GameList } from '@/components/installer/game-list';
 import { GameView } from '@/components/installer/game-view';
 import { MessageProvider } from '@/components/installer/message-dialog';
+import { MessageBar } from '@/components/installer/server-message';
 import { Titlebar } from '@/components/installer/titlebar';
 import { useOnline } from '@/hooks/use-online';
+import { useServerMessages } from '@/hooks/use-server-messages';
 import { STRINGS } from '@/lib/config';
 
 const LAST_GAME_KEY = 'last';
 
 export function App() {
     const online = useOnline();
+    const { messages, dismiss } = useServerMessages();
+    const general = messages.find((message) => message.gameId === null);
     const [gameId, setGameId] = useState(() =>
         localStorage.getItem(LAST_GAME_KEY),
     );
@@ -33,9 +37,16 @@ export function App() {
                         {STRINGS.offline}
                     </div>
                 )}
+                {general && <MessageBar message={general} onDismiss={dismiss} />}
                 <div className="flex min-h-0 flex-1">
                     <GameList selectedId={gameId} onSelect={selectGame} />
-                    <GameView gameId={gameId} />
+                    <GameView
+                        gameId={gameId}
+                        messages={messages.filter(
+                            (message) => gameId !== null && message.gameId === gameId,
+                        )}
+                        onDismissMessage={dismiss}
+                    />
                 </div>
             </div>
         </MessageProvider>
