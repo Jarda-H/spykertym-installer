@@ -8,6 +8,7 @@ import {
     Ellipsis,
     Play,
     RefreshCw,
+    ServerOff,
     ShoppingCart,
     Trash2,
     WifiOff,
@@ -26,6 +27,7 @@ import { RichText } from '@/components/site/rich-text';
 import { useAuthVersion } from '@/hooks/use-auth';
 import { useGame } from '@/hooks/use-game';
 import { useOnline } from '@/hooks/use-online';
+import { useServerDown } from '@/hooks/use-server-down';
 import { REPORT_URL, STRINGS } from '@/lib/config';
 import { formatDateTime } from '@/lib/format';
 import { findExe } from '@/lib/game-files';
@@ -51,6 +53,7 @@ export function GameView({
     const [installOpen, setInstallOpen] = useState(false);
     const [uninstallOpen, setUninstallOpen] = useState(false);
     const online = useOnline();
+    const serverDown = useServerDown();
     const { game, folder, loading, needsReload, reload } = state;
     const dialogOpen = installOpen || uninstallOpen;
     const authVersion = useAuthVersion();
@@ -65,24 +68,30 @@ export function GameView({
     }, [authVersion, loadedAuthVersion, dialogOpen]);
 
     useEffect(() => {
-        if (online && needsReload && !dialogOpen) {
+        if (online && !serverDown && needsReload && !dialogOpen) {
             reload();
         }
-    }, [online, needsReload, dialogOpen]);
+    }, [online, serverDown, needsReload, dialogOpen]);
 
     if (!gameId || state.notFound || (!game && !loading)) {
         return (
             <main className="flex flex-1 items-center justify-center">
                 <EmptyState className="flex flex-col items-center gap-3 text-lg">
-                    {state.loadFailed && needsReload && (
-                        <WifiOff className="size-10 text-muted" />
-                    )}
+                    {state.loadFailed &&
+                        needsReload &&
+                        (online ? (
+                            <ServerOff className="size-10 text-muted" />
+                        ) : (
+                            <WifiOff className="size-10 text-muted" />
+                        ))}
                     {state.notFound
                         ? 'Hra nebyla nalezena'
                         : !gameId || !state.loadFailed
                           ? 'Vyberte hru'
                           : needsReload
-                            ? 'Hra se načte po připojení k internetu'
+                            ? online
+                                ? 'Hra se načte, až bude server dostupný'
+                                : 'Hra se načte po připojení k internetu'
                             : 'Hru se nepodařilo načíst'}
                 </EmptyState>
             </main>

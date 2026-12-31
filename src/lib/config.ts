@@ -20,6 +20,7 @@ export const STRINGS = {
     server_error: 'Chyba na straně serveru, zkuste to prosím později.',
     steam_open_error: 'Nepodařilo se otevřít Steam.',
     offline: 'Jste offline. Instalace a aktualizace budou dostupné po připojení k internetu.',
+    server_down: 'Server Spyker Týmu je teď nedostupný. Nainstalované češtiny můžete dál používat i odinstalovat.',
 };
 
 export function debugPrint(...args: unknown[]) {

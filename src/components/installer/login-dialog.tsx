@@ -1,5 +1,7 @@
-import { Button, Modal, Spinner } from '@heroui/react';
+import { Button, Modal } from '@heroui/react';
+import { ExternalLink } from 'lucide-react';
 import { cancelLogin } from '@/hooks/use-auth';
+import { reopenAuthorize } from '@/lib/authorize';
 
 export function LoginDialog({ isOpen }: { isOpen: boolean }) {
     return (
@@ -22,6 +24,16 @@ export function LoginDialog({ isOpen }: { isOpen: boolean }) {
                     <Modal.Footer>
                         <Button variant="secondary" onPress={cancelLogin}>
                             Zrušit
+                        </Button>
+                        <Button
+                            onPress={() =>
+                                reopenAuthorize().catch((e) =>
+                                    console.error('Prohlížeč nelze otevřít:', e),
+                                )
+                            }
+                        >
+                            <ExternalLink className="size-4" />
+                            Otevřít znovu
                         </Button>
                     </Modal.Footer>
                 </Modal.Dialog>

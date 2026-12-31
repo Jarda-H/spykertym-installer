@@ -15,8 +15,12 @@ export function isSteamLink(link: string): boolean {
     return /^(https?:)?\/\/store\.steampowered\.com/.test(link);
 }
 
-export function steamCapsuleUrl(appId: string): string {
+function steamCapsuleUrl(appId: string): string {
     return `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/capsule_231x87.jpg`;
+}
+
+export function gameIcon(icon: string): string {
+    return Number.isNaN(Number(icon)) ? icon : steamCapsuleUrl(icon);
 }
 
 export function loadSteamHeroUrl(storeUrl: string): Promise<string | null> {

@@ -1,6 +1,9 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { API_ENDPOINT } from '@/lib/config';
+import { setServerDown } from '@/lib/server-status';
+
+const TIMEOUT = 20 * 1000;
 
 let authToken: Promise<string | null> = invoke<string | null>('token_get', {
     key: API_ENDPOINT,
@@ -92,6 +95,7 @@ export type Game = {
 export type GameListItem = {
     id: number;
     hra: string;
+    steam_id?: string | null;
     icon: string;
     hotovo: number;
     patch: boolean;
@@ -99,15 +103,15 @@ export type GameListItem = {
     published?: boolean;
 };
 
-export type LatestVersions = {
-    patches: {
-        game_id: number;
-        name?: string;
-        version: string;
-        release: string;
-        public?: boolean;
-    }[];
+export type LatestPatch = {
+    game_id: number;
+    name?: string;
+    version: string;
+    release: string;
+    public?: boolean;
 };
+
+export type LatestVersions = { patches: LatestPatch[] };
 
 export function isEarlyAccess(game: GameListItem): boolean {
     return (game.patch && game.patch_public === false) || game.published === false;
@@ -126,6 +130,7 @@ export class ApiError extends Error {}
 async function get<T>(path: string): Promise<T> {
     const response = await fetch(API_ENDPOINT + path, {
         headers: await authHeaders(),
+        signal: AbortSignal.timeout(TIMEOUT),
     });
     const data = (await response.json()) as T &
         ErrorResponse;
@@ -134,13 +139,33 @@ async function get<T>(path: string): Promise<T> {
         throw new ApiError(data.message ?? data.response ?? 'Neznámá chyba.');
     }
 
+    if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+    }
+
     return data;
 }
 
+
+async function getRequired<T>(path: string): Promise<T> {
+    try {
+        const data = await get<T>(path);
+        setServerDown(false);
+
+        return data;
+    } catch (e) {
+        if (navigator.onLine && !(e instanceof ApiError)) {
+            setServerDown(true);
+        }
+
+        throw e;
+    }
+}
+
 export const api = {
-    games: () => get<{ games: GameListItem[] }>('get/games'),
+    games: () => getRequired<{ games: GameListItem[] }>('get/games'),
     game: async (id: string | number): Promise<Game | undefined> => {
-        const { game } = await get<{ game?: Game | [] }>(
+        const { game } = await getRequired<{ game?: Game | [] }>(
             `get/game?id=${encodeURIComponent(id)}`,
         );
         return Array.isArray(game) ? undefined : game;

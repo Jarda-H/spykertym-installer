@@ -216,6 +216,7 @@ export function InstallDialog({
     const [step, setStep] = useState<Step>('path');
     const [log, setLog] = useState<ReactNode[]>([]);
     const [progress, setProgress] = useState<Progress>({ phase: 'check' });
+    const [failure, setFailure] = useState({ reason: '', filesBroken: false });
     const [copied, setCopied] = useState(false);
     const [cancelling, setCancelling] = useState(false);
     const abort = useRef<AbortController | null>(null);
@@ -364,6 +365,7 @@ export function InstallDialog({
                 state.markUninstalled();
             }
 
+            setFailure({ reason: result.reason, filesBroken: result.filesBroken });
             setStep('error');
         } else {
             state.markInstalled();
@@ -690,9 +692,19 @@ export function InstallDialog({
                                         <Alert.Title>
                                             Při instalaci nastala chyba!
                                         </Alert.Title>
-                                        <Alert.Description>
-                                            Pokud se chyba opakuje, pošlete nám
-                                            zkopírovaný log.
+                                        <Alert.Description className="space-y-2">
+                                            <p>{failure.reason}</p>
+                                            {failure.filesBroken && (
+                                                <p className="font-semibold">
+                                                    Některé soubory hry se nepodařilo
+                                                    vrátit. Před spuštěním hry je
+                                                    ověřte v launcheru.
+                                                </p>
+                                            )}
+                                            <p>
+                                                Pokud se chyba opakuje, pošlete nám
+                                                zkopírovaný log.
+                                            </p>
                                         </Alert.Description>
                                     </Alert.Content>
                                 </Alert>

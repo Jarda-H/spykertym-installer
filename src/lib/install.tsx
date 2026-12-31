@@ -10,6 +10,7 @@ import { EMPTY_DOWNLOAD, runDownload } from '@/lib/download';
 import { formatSize } from '@/lib/format';
 import type { GameVersion } from '@/lib/game-files';
 import { fileExists, normalizePath, patchFilePath } from '@/lib/game-files';
+import { downloadReason, filesReason, unzipReason } from '@/lib/install-errors';
 
 export type InstallLog = {
     add: (line: ReactNode) => void;
@@ -40,7 +41,13 @@ export type InstallResult =
     | { status: 'done' }
     | { status: 'cancelled' }
     | { status: 'locked'; files: LockedFiles }
-    | { status: 'error'; revertedToOriginal: boolean };
+    | {
+          status: 'error';
+          revertedToOriginal: boolean;
+          reason: string;
+          // some game files are left neither original nor translated
+          filesBroken: boolean;
+      };
 
 type CheckedFile = { file: string; reason: 'Already in use' | 'No rw' };
 
@@ -50,6 +57,8 @@ type InstallFilesError = {
     to: string;
     rollback_failed: string[];
 };
+
+const BAD_PACKAGE = 'Balíček s češtinou je poškozený. Dejte nám o tom prosím vědět.';
 
 async function findLockedFiles(
     ctx: InstallContext,
@@ -122,7 +131,26 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
 
     const locked = await findLockedFiles(ctx, isZip);
 
+    const jsonLog: string[] = [];
+
+    if (ctx.gameVersion === 'patched') {
+        const installed = game.patches[ctx.installedPatch]?.version ?? '?';
+        jsonLog.push(`[init] Už je nainstalovaná čeština ${installed}`);
+    }
+
     if (locked) {
+        if (locked.inUse.length) {
+            jsonLog.push(`[ERROR] Používá jiný proces: ${locked.inUse.join(', ')}`);
+        }
+
+        if (locked.noRw.length) {
+            jsonLog.push(`[ERROR] Chybí práva: ${locked.noRw.join(', ')}`);
+        }
+
+        sendLog(ctx, jsonLog, false).catch((err) =>
+            console.error('Chybu nelze odeslat:', err),
+        );
+
         return { status: 'locked', files: locked };
     }
 
@@ -130,12 +158,15 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
     const downloadUrl = serverUrl(patch.zip_url);
     const filename = new URL(downloadUrl).pathname.split('/').pop() ?? '';
     const zipFolder = filename.replace(/\.[^.]*$/, '');
-    const jsonLog: string[] = [];
     let error = false;
-    const fail = (message: ReactNode, logLine: string) => {
+    let reason = '';
+    let filesBroken = false;
+    const fail = (message: ReactNode, logLine: string, why: string) => {
         log.add(message);
         jsonLog.push(`[ERROR] ${logLine}`);
         error = true;
+        // the first error causes the others
+        reason ||= why;
     };
 
     ctx.onProgress({ phase: 'download', ...EMPTY_DOWNLOAD });
@@ -174,7 +205,7 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
         }
 
         const message = `Chyba při stahování zipu - ${err}`;
-        fail(message, message);
+        fail(message, message, downloadReason(String(err)));
     }
 
     let patchFiles: string[] = [];
@@ -190,12 +221,16 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
             jsonLog.push('[OK] Zip byl extrahován');
         } catch (err) {
             const message = `Chyba při extrahování zipu - ${err}`;
-            fail(message, message);
+            fail(message, message, unzipReason(String(err)));
         }
     }
 
     if (!error && patchFiles.length === 0) {
-        fail('Zip neobsahuje žádné soubory', 'Zip neobsahuje žádné soubory');
+        fail(
+            'Zip neobsahuje žádné soubory',
+            'Zip neobsahuje žádné soubory',
+            BAD_PACKAGE,
+        );
     }
 
     let revertedToOriginal = false;
@@ -221,7 +256,7 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
 
                 if (!patchName.endsWith('.patch')) {
                     const message = `Soubor ${patchName} nekončí .patch`;
-                    fail(message, message);
+                    fail(message, message, BAD_PACKAGE);
 
                     return;
                 }
@@ -231,7 +266,7 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
 
                 if (!file) {
                     const message = `Soubor ${patchName} nebyl nalezen v seznamu souborů`;
-                    fail(message, message);
+                    fail(message, message, BAD_PACKAGE);
 
                     return;
                 }
@@ -270,6 +305,7 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
                             `Chyba při úpravě souboru ${file.patch} - ${message}`
                         ),
                         `xdelta3 ${message}`,
+                        filesReason(message),
                     );
                 }
             }),
@@ -289,6 +325,7 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
             }
 
             if (rollbackError) {
+                filesBroken = true;
                 log.add(
                     <b>
                         Některé soubory se nepodařilo vrátit, ověřte soubory hry
@@ -367,10 +404,12 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
                     `Chyba při kopírování souboru ${name} - ${err.error}`
                 ),
                 `Chyba při kopírování souboru ${name} - ${err.error}`,
+                filesReason(err.error),
             );
             jsonLog.push(`[ERROR] from: ${err.from} to: ${err.to}`);
 
             if (err.rollback_failed.length) {
+                filesBroken = true;
                 log.add(
                     <b>
                         Některé soubory se nepodařilo vrátit, ověřte soubory hry
@@ -401,16 +440,14 @@ export async function installPatch(ctx: InstallContext): Promise<InstallResult> 
         log.add('Instalace skončila s chybou');
         jsonLog.push('[ERROR] Instalace skončila s chybou');
 
-        if (ctx.gameVersion !== 'patched') {
-            try {
-                await sendLog(ctx, jsonLog, false);
-                log.add('Chyba byla odeslána');
-            } catch (err) {
-                log.add(`Chyba při odesílání chyby - ${err}`);
-            }
+        try {
+            await sendLog(ctx, jsonLog, false);
+            log.add('Chyba byla odeslána');
+        } catch (err) {
+            log.add(`Chyba při odesílání chyby - ${err}`);
         }
 
-        return { status: 'error', revertedToOriginal };
+        return { status: 'error', revertedToOriginal, reason, filesBroken };
     }
 
     jsonLog.push('[OK] Instalace byla dokončena');

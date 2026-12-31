@@ -9,35 +9,28 @@ import {
     SearchField,
     Skeleton,
 } from '@heroui/react';
-import { ListFilter, WifiOff } from 'lucide-react';
+import { House, ListFilter, ServerOff, WifiOff, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { EarlyAccessChip } from '@/components/installer/early-access-chip';
-import { useShowMessage } from '@/components/installer/message-dialog';
-import { useAuthVersion } from '@/hooks/use-auth';
-import { useInstalledStatuses } from '@/hooks/use-installed-patches';
 import type { InstalledStatus } from '@/hooks/use-installed-patches';
 import { useOnline } from '@/hooks/use-online';
+import { useServerDown } from '@/hooks/use-server-down';
 import type { GameListItem } from '@/lib/api';
-import { api, ApiError, isEarlyAccess } from '@/lib/api';
-import { offlineCache } from '@/lib/offline-cache';
-import { STRINGS } from '@/lib/config';
-import { steamCapsuleUrl } from '@/lib/steam';
+import { isEarlyAccess } from '@/lib/api';
+import { gameIcon } from '@/lib/steam';
+import { cn, simplify } from '@/lib/utils';
 
 type Filter = 'patch' | 'complete' | 'installed';
 
 const FILTERS: { id: Filter; label: string }[] = [
-    { id: 'patch', label: 'Jen ke stažení' },
-    { id: 'complete', label: 'Jen kompletní překlady' },
-    { id: 'installed', label: 'Jen nainstalované' },
+    { id: 'patch', label: 'Ke stažení' },
+    { id: 'complete', label: 'Kompletní překlady' },
+    { id: 'installed', label: 'Nainstalované' },
 ];
 
 const WIDTH_KEY = 'nav-width';
 const MIN_WIDTH = 360;
-
-function gameIcon(icon: string): string {
-    return Number.isNaN(Number(icon)) ? icon : steamCapsuleUrl(icon);
-}
 
 function updatesLabel(count: number): string {
     return `${count} ${count < 5 ? 'aktualizace' : 'aktualizací'}`;
@@ -98,59 +91,45 @@ function savedWidth(): number | null {
 }
 
 export function GameList({
+    games,
+    statuses,
     selectedId,
     onSelect,
+    onHome,
 }: {
+    games: GameListItem[] | null;
+    statuses: Map<string, InstalledStatus>;
     selectedId: string | null;
     onSelect: (id: string) => void;
+    onHome: () => void;
 }) {
-    const showMessage = useShowMessage();
-    const [games, setGames] = useState<GameListItem[] | null>(null);
     const [filter, setFilter] = useState<Set<Filter>>(new Set());
     const [query, setQuery] = useState('');
     const [width, setWidth] = useState<number | null>(savedWidth);
     const navRef = useRef<HTMLElement>(null);
 
     const online = useOnline();
-    const statuses = useInstalledStatuses();
-    const authVersion = useAuthVersion();
-    const loaded = useRef<number | null>(null);
+    const serverDown = useServerDown();
 
     useEffect(() => {
-        if (loaded.current === authVersion) {
-            return;
-        }
+        const focusSearch = (e: KeyboardEvent) => {
+            if (
+                e.ctrlKey &&
+                !e.altKey &&
+                !e.shiftKey &&
+                e.key.toLowerCase() === 'f' &&
+                !document.querySelector('[role="dialog"]')
+            ) {
+                const input = navRef.current?.querySelector('input');
+                input?.focus();
+                input?.select();
+            }
+        };
 
-        if (!online) {
-            setGames((current) => current ?? offlineCache.games());
+        document.addEventListener('keydown', focusSearch);
 
-            return;
-        }
-
-        api.games()
-            .then((data) => {
-                if (!data.games) {
-                    throw new ApiError(STRINGS.server_error);
-                }
-
-                const sorted = [...data.games].sort((a, b) =>
-                    a.hra.localeCompare(b.hra),
-                );
-                loaded.current = authVersion;
-                setGames(sorted);
-                offlineCache.saveGames(sorted);
-            })
-            .catch((e) => {
-                if (!navigator.onLine) {
-                    return;
-                }
-
-                showMessage({
-                    type: 'retry',
-                    body: `Nastala chyba při načítání dat. ${e instanceof ApiError ? STRINGS.server_error : e}`,
-                });
-            });
-    }, [online, showMessage, authVersion]);
+        return () => document.removeEventListener('keydown', focusSearch);
+    }, []);
 
     useEffect(() => {
         if (selectedId) {
@@ -184,13 +163,13 @@ export function GameList({
         document.body.style.cursor = 'col-resize';
     };
 
-    const q = query.trim().toLowerCase();
+    const q = simplify(query);
     const shown = (games ?? []).filter(
         (game) =>
             (!filter.has('patch') || game.patch) &&
             (!filter.has('complete') || game.hotovo === 100) &&
             (!filter.has('installed') || statuses.has(String(game.id))) &&
-            (!q || game.hra.toLowerCase().includes(q)),
+            (!q || simplify(game.hra).includes(q)),
     );
     const isOutdated = (game: GameListItem) =>
         statuses.get(String(game.id)) === 'outdated';
@@ -202,6 +181,9 @@ export function GameList({
     const others = notMine.filter((game) => !isEarlyAccess(game));
     const updates = mine.filter(isOutdated).length;
 
+    const removeFilter = (id: Filter) =>
+        setFilter((current) => new Set([...current].filter((f) => f !== id)));
+
     return (
         <nav
             ref={navRef}
@@ -209,6 +191,20 @@ export function GameList({
             className="relative flex w-[30%] min-w-[360px] shrink-0 flex-col gap-3 border-r border-separator bg-surface-secondary pt-4"
         >
             <div className="flex gap-2 px-4">
+                <Button
+                    isIconOnly
+                    variant="secondary"
+                    aria-label="Úvod"
+                    aria-current={selectedId === null ? 'page' : undefined}
+                    className={cn(
+                        'shrink-0',
+                        selectedId === null &&
+                            'bg-accent-soft text-accent-soft-foreground',
+                    )}
+                    onPress={onHome}
+                >
+                    <House className="size-4" />
+                </Button>
                 <SearchField
                     aria-label="Hledat hru"
                     value={query}
@@ -217,7 +213,7 @@ export function GameList({
                 >
                     <SearchField.Group>
                         <SearchField.SearchIcon />
-                        <SearchField.Input placeholder="Hledat hru..." />
+                        <SearchField.Input placeholder="Hledat hru" />
                         <SearchField.ClearButton />
                     </SearchField.Group>
                 </SearchField>
@@ -231,7 +227,9 @@ export function GameList({
                     >
                         <ListFilter className="size-4" />
                         {filter.size > 0 && (
-                            <span className="absolute top-1.5 right-1.5 size-2 rounded-full bg-accent" />
+                            <span className="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-accent text-[10px] font-semibold text-accent-foreground">
+                                {filter.size}
+                            </span>
                         )}
                     </Button>
                     <Dropdown.Popover placement="bottom end" className="min-w-60">
@@ -265,8 +263,39 @@ export function GameList({
                 </Dropdown>
             </div>
 
+            {filter.size > 0 && (
+                <div className="flex flex-wrap items-center gap-2 px-4">
+                    {FILTERS.filter((f) => filter.has(f.id)).map((f) => (
+                        <button
+                            key={f.id}
+                            type="button"
+                            aria-label={`Zrušit filtr ${f.label}`}
+                            onClick={() => removeFilter(f.id)}
+                            className="flex items-center gap-1.5 rounded-full bg-accent-soft py-1 pr-2 pl-3 text-xs font-medium text-accent-soft-foreground transition-opacity hover:opacity-80"
+                        >
+                            {f.label}
+                            <X className="size-3.5" />
+                        </button>
+                    ))}
+                    {filter.size > 1 && (
+                        <button
+                            type="button"
+                            onClick={() => setFilter(new Set())}
+                            className="px-1 py-1 text-xs text-muted underline-offset-2 hover:underline"
+                        >
+                            Zrušit vše
+                        </button>
+                    )}
+                </div>
+            )}
+
             <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-                {games === null && !online ? (
+                {games === null && online && serverDown ? (
+                    <EmptyState className="flex flex-col items-center gap-3 px-4 py-10 text-center">
+                        <ServerOff className="size-8 text-muted" />
+                        Seznam her se načte, až bude server dostupný.
+                    </EmptyState>
+                ) : games === null && !online ? (
                     <EmptyState className="flex flex-col items-center gap-3 px-4 py-10 text-center">
                         <WifiOff className="size-8 text-muted" />
                         Seznam her se načte po připojení k internetu.

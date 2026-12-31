@@ -1,8 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { Game } from '@/lib/api';
+import type { Game, GameListItem } from '@/lib/api';
 import { debugPrint } from '@/lib/config';
 import { hasGameExe, normalizePath } from '@/lib/game-files';
 import { steamAppId } from '@/lib/steam';
+import { simplify } from '@/lib/utils';
 
 type Store = 'steam' | 'epic' | 'gog';
 
@@ -26,13 +27,6 @@ export const STORE_NAMES: Record<Store, string> = {
     gog: 'GOG',
 };
 
-function simplify(name: string): string {
-    return name
-        .normalize('NFD')
-        .toLowerCase()
-        .replace(/[^\p{L}\p{N}]/gu, '');
-}
-
 function trimPath(path: string): string {
     return normalizePath(path).replace(/\/+$/, '');
 }
@@ -48,6 +42,22 @@ function possibleRoots(path: string, game: Game): string[] {
         .map((subfolder) => `${path}/${subfolder}`);
 
     return [...new Set([...subfolders, path])];
+}
+
+// only sure matches, the files are not checked here
+export async function findOwnedGames(
+    games: GameListItem[],
+): Promise<GameListItem[]> {
+    const installed = await invoke<StoreGame[]>('get_store_games');
+    const steamIds = new Set(installed.map(({ steam_id }) => steam_id));
+    const names = new Set(installed.map(({ name }) => simplify(name ?? '')));
+
+    return games.filter(
+        (game) =>
+            game.patch &&
+            ((game.steam_id && steamIds.has(game.steam_id)) ||
+                names.has(simplify(game.hra))),
+    );
 }
 
 export async function findGameInstalls(game: Game): Promise<GameInstall[]> {

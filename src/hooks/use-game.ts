@@ -96,23 +96,18 @@ export function useGame(
                     return;
                 }
 
+                const isServerError = e instanceof ApiError;
                 const offline = !navigator.onLine;
-                setNeedsReload(offline);
-                data = offline
-                    ? (offlineCache.game(gameId) ?? undefined)
-                    : undefined;
+                setNeedsReload(offline || !isServerError);
+                data = offlineCache.game(gameId) ?? undefined;
 
                 if (!data) {
                     setGame(null);
                     setLoadFailed(true);
                     setLoading(false);
 
-                    if (!offline) {
-                        onError(
-                            e instanceof ApiError
-                                ? STRINGS.server_error
-                                : String(e),
-                        );
+                    if (!offline && isServerError) {
+                        onError(STRINGS.server_error);
                     }
 
                     return;

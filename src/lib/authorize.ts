@@ -34,9 +34,16 @@ async function sha256(text: string): Promise<string> {
 }
 
 let abort: ((error: Error) => void) | null = null;
+let consentUrl: string | null = null;
 
 export function cancelAuthorize() {
     abort?.(new Error('Přihlášení bylo zrušeno.'));
+}
+
+export async function reopenAuthorize() {
+    if (consentUrl) {
+        await openUrl(consentUrl);
+    }
 }
 
 export async function authorize(): Promise<{ code: string; codeVerifier: string }> {
@@ -68,7 +75,8 @@ export async function authorize(): Promise<{ code: string; codeVerifier: string 
                     state,
                 }).toString();
 
-                await openUrl(consent.toString());
+                consentUrl = consent.toString();
+                await openUrl(consentUrl);
             })().catch((e) =>
                 reject(new Error(`Nepodařilo se otevřít prohlížeč: ${e}`)),
             );
@@ -103,6 +111,7 @@ export async function authorize(): Promise<{ code: string; codeVerifier: string 
         return { code, codeVerifier };
     } finally {
         abort = null;
+        consentUrl = null;
         clearTimeout(timer);
         unlisten?.();
         cancel(port).catch(() => { });

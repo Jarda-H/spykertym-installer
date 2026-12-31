@@ -119,6 +119,8 @@ async fn file_exists(path: String) -> Result<String, String> {
 static DOWNLOAD_ABORT: Mutex<Option<AbortHandle>> = Mutex::new(None);
 
 const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_ATTEMPTS: u32 = 3;
+const DOWNLOAD_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 fn download_error(prefix: &str, e: reqwest::Error) -> String {
     if e.is_timeout() {
@@ -128,7 +130,34 @@ fn download_error(prefix: &str, e: reqwest::Error) -> String {
             DOWNLOAD_STALL_TIMEOUT.as_secs()
         )
     } else {
-        format!("{}: {}", prefix, e)
+        format!("{}: {}", prefix, error_chain(&e))
+    }
+}
+
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut message = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        message.push_str(&format!(" -> {}", cause));
+        source = cause.source();
+    }
+    message
+}
+
+async fn send_with_retry(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut attempt = 1;
+    loop {
+        match client.get(url).send().await {
+            Err(e) if attempt < DOWNLOAD_ATTEMPTS && !e.is_timeout() && !e.is_builder() => {
+                println!("Download attempt {} failed: {}", attempt, error_chain(&e));
+                tokio::time::sleep(DOWNLOAD_RETRY_DELAY * attempt).await;
+                attempt += 1;
+            }
+            result => return result,
+        }
     }
 }
 
@@ -185,7 +214,7 @@ async fn download_file(
         .map_err(|e| format!("Nepodařilo se vytvořit HTTP klienta: {}", e))?;
 
     // get the response
-    let response = match client.get(&url).send().await {
+    let response = match send_with_retry(&client, &url).await {
         Ok(resp) => resp,
         Err(e) => {
             return Err(download_error("Nepodařilo se stáhnout soubor", e));
@@ -433,17 +462,12 @@ async fn unzip_file(path: String) -> Result<Vec<String>, String> {
         println!("Extracted {:?} to {:?}", name, outpath);
     }
 
-    // remove the zip file
+    drop(archive);
+
     if let Err(e) = std::fs::remove_file(fname) {
-        return Err(format!("Nepodařilo se odstranit zip soubor: {}", e));
+        println!("Failed to remove zip {:?}: {}", fname, e);
     }
 
-    //check if is removed
-    if fname.exists() {
-        return Err("Nepodařilo se odstranit zip".into());
-    }
-
-    // return array of extracted files
     Ok(extracted_files)
 }
 

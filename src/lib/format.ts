@@ -39,6 +39,17 @@ const dateTimeFormatter = new Intl.DateTimeFormat('cs-CZ', {
     minute: '2-digit',
 });
 
+const dateFormatter = new Intl.DateTimeFormat('cs-CZ', {
+    timeZone: TIME_ZONE,
+    day: 'numeric',
+    month: 'numeric',
+    year: 'numeric',
+});
+
+export function formatDate(value: string): string {
+    return dateFormatter.format(new Date(value));
+}
+
 export function formatDateTime(value: string | null | undefined): string {
     return value ? dateTimeFormatter.format(new Date(value)) : '';
 }
